@@ -1,0 +1,56 @@
+package compiler
+
+import (
+	"math"
+	"testing"
+
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/mode"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/optimize"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/simexec"
+)
+
+// Expected values come from the EnginePlayData that the official
+// @sonolus/sonolus.js@9.7.2 with sonolus.js-compiler@1.8.2 (37b0eee) builds for the same callback.
+// Slots follow levelMemory in testdata/jsparity; its input slots start at zero.
+var jsParityCases = []struct {
+	archetype string
+	want      map[int]float64
+	levels    []optimize.Level
+}{
+	// AaNegZero must not turn the zero that CcDivZero divides by into -0.
+	{"CcDivZero", map[int]float64{4: math.Inf(1)}, allLevels},
+}
+
+var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
+
+func TestJSParity(t *testing.T) {
+	roots := map[optimize.Level]map[string]int{}
+	artifacts := map[optimize.Level]*Artifacts{}
+	for _, level := range allLevels {
+		result, err := NewCompiler(Options{Optimization: level}, "./testdata/jsparity").Compile(mode.ModePlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		artifacts[level], roots[level] = result, map[string]int{}
+		for _, archetype := range result.Play.Archetypes {
+			roots[level][string(archetype.Name)] = archetype.UpdateSequential.Index
+		}
+	}
+	for _, test := range jsParityCases {
+		for _, level := range test.levels {
+			t.Run(test.archetype+"/"+level.String(), func(t *testing.T) {
+				result, err := simexec.Execute(artifacts[level].Play.Nodes, roots[level][test.archetype], simexec.Request{
+					ROM: artifacts[level].ROM, Memory: map[int][]float64{2000: make([]float64, 16)},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for slot, want := range test.want {
+					if got := result.Memory[2000][slot]; got != want {
+						t.Errorf("slot %d = %v, want %v", slot, got, want)
+					}
+				}
+			})
+		}
+	}
+}
