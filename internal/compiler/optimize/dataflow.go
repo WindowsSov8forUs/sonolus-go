@@ -643,7 +643,17 @@ func foldExpr(expr ir.Expr, constants map[int]ir.Const) ir.Expr {
 	return expr
 }
 
+// evaluateRuntime forbids producing -0 after VisibleConstants so later passes
+// cannot alter zero signs or NaN propagation.
 func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
+	value, ok := evaluateRuntimeJS(op, a)
+	if !ok || value == 0 && math.Signbit(value) {
+		return 0, false
+	}
+	return value, true
+}
+
+func evaluateRuntimeJS(op resource.RuntimeFunction, a []float64) (float64, bool) {
 	for _, value := range a {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
 			return 0, false

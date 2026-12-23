@@ -9,6 +9,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -3532,7 +3533,52 @@ func foldBinaryConstants(op token.Token, left, right float64, resultType types.T
 	}
 }
 
+// expr lowers an expression whose value is read. sonolus.js leaves the
+// statements of h(a).x in front of the property it reads, so a scalar taken out
+// of an operand that emitted statements is a constant behind them.
 func (l *lowerer) expr(expr ast.Expr) lowerValue {
+	expr = ast.Unparen(expr)
+	start := l.here()
+	value := l.operand(expr)
+	switch expr.(type) {
+	case *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
+		return l.behind(value, start, expr)
+	}
+	return value
+}
+
+// behind marks a scalar result as delivered after the statements emitted since
+// start. The result is a value, not a place.
+func (l *lowerer) behind(value lowerValue, start lowerPosition, node ast.Node) lowerValue {
+	if l.here() == start || len(value.slots) != 1 || !isScalarResult(value.type_) || !dependsOnLocalsOnly(value.slots[0]) {
+		return value
+	}
+	result := l.alloc("behind", value.type_)
+	l.store(result, value, node)
+	next := l.newBlock()
+	l.jumpExit(next, false, start, collectReturnPlaces(result))
+	l.setCurrent(next)
+	return lowerValue{type_: value.type_, slots: result.slots}
+}
+
+func dependsOnLocalsOnly(expression ir.Expr) bool {
+	switch expression := expression.(type) {
+	case ir.Const:
+		return true
+	case ir.Load:
+		if place, ok := expression.Place.(ir.IndexedLocalPlace); ok {
+			return dependsOnLocalsOnly(place.Index)
+		}
+		_, ok := expression.Place.(ir.LocalPlace)
+		return ok
+	case ir.RuntimeCall:
+		return expression.Pure && !slices.ContainsFunc(expression.Args, func(argument ir.Expr) bool { return !dependsOnLocalsOnly(argument) })
+	}
+	return false
+}
+
+// operand lowers an expression that may be assigned to or addressed.
+func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	_, isCall := expr.(*ast.CallExpr)
 	if typed, ok := l.pkg.TypesInfo.Types[expr]; ok && typed.Value != nil && !isCall {
 		value, representable := constantExpr(typed.Value)
@@ -3544,7 +3590,7 @@ func (l *lowerer) expr(expr ast.Expr) lowerValue {
 	}
 	switch n := expr.(type) {
 	case *ast.ParenExpr:
-		return l.expr(n.X)
+		return l.operand(n.X)
 	case *ast.BasicLit:
 		v := l.pkg.TypesInfo.Types[n].Value
 		expr, ok := constantExpr(v)
@@ -3627,7 +3673,11 @@ func (l *lowerer) expr(expr ast.Expr) lowerValue {
 		return v
 	case *ast.UnaryExpr:
 		upcast := n.Op == token.AND && l.markEntityBaseUse(n.X)
-		v := l.expr(n.X)
+		lowerOperand := l.expr
+		if n.Op == token.AND {
+			lowerOperand = l.operand
+		}
+		v := lowerOperand(n.X)
 		if v.entity != nil && upcast && len(v.slots) == 1 {
 			// &view.Base: a view of the same entity typed as its base
 			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: v.slots, entity: v.entity}
@@ -5299,7 +5349,7 @@ func (l *lowerer) lowerCatalogRecipe(n *ast.CallExpr, symbol *catalog.Symbol, ar
 	}
 	switch recipe.Kind {
 	case catalog.RecipeAggregate:
-		return l.aggregateCall(n, recipe.Operation, args)
+		return l.behind(l.aggregateCall(n, recipe.Operation, args), l.callStart(), n)
 	case catalog.RecipeResource:
 		return l.resourceCall(n, recipe.Operation, args)
 	case catalog.RecipeContainer:
@@ -5363,11 +5413,15 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 }
 
 func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lowerValue {
-	receiver := l.expr(selector.X)
+	signature, _ := fn.Type().(*types.Signature)
+	lowerReceiver := l.expr
+	if signature != nil && signature.Recv() != nil && isPointerType(signature.Recv().Type()) {
+		lowerReceiver = l.operand
+	}
+	receiver := lowerReceiver(selector.X)
 	if isContainerValue(receiver) || receiver.stream != nil {
 		return receiver
 	}
-	signature, _ := fn.Type().(*types.Signature)
 	if signature == nil || signature.Recv() == nil {
 		return l.materializeVar("call.receiver", receiver, selector.X)
 	}
@@ -9379,7 +9433,7 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 	case *ast.AssignStmt:
 		l.assign(n)
 	case *ast.IncDecStmt:
-		dst := l.ensureAssignable(l.expr(n.X), n.X)
+		dst := l.ensureAssignable(l.operand(n.X), n.X)
 		op := resource.RuntimeFunctionAdd
 		if n.Tok == token.DEC {
 			op = resource.RuntimeFunctionSubtract
@@ -10001,7 +10055,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				}
 				l.bind(object, l.copyCallableArray(identifier.Name, source, n))
 			case token.ASSIGN:
-				destination := l.expr(n.Lhs[0])
+				destination := l.operand(n.Lhs[0])
 				l.storeCallableArray(destination, source, n)
 			default:
 				l.errorAt(n, "unsupported callable array assignment %s", n.Tok)
@@ -10066,7 +10120,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			l.errorAt(n, "compound assignment requires one value")
 			return
 		}
-		dst := l.ensureAssignable(l.expr(n.Lhs[0]), n.Lhs[0])
+		dst := l.ensureAssignable(l.operand(n.Lhs[0]), n.Lhs[0])
 		rhs := l.materialize("compound.right", l.expr(n.Rhs[0]), n.Rhs[0])
 		if len(dst.slots) != 1 || len(rhs.slots) != 1 {
 			l.errorAt(n, "compound assignment requires scalar values")
@@ -10104,7 +10158,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			}
 			newObjects[i] = obj
 		} else if _, ok := lhs.(*ast.Ident); !ok {
-			destinations[i] = l.expr(lhs)
+			destinations[i] = l.operand(lhs)
 		} else {
 			// Identifier destinations have no evaluation side effects. Resolve
 			// them after the RHS so container assignments can rebind backing.
@@ -10430,7 +10484,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if values[i].entity != nil {
 			identifier, ok := lhs.(*ast.Ident)
 			if !ok {
-				destination := l.expr(lhs)
+				destination := l.operand(lhs)
 				if destination.entity == nil || destination.entity.binding.declaration != values[i].entity.binding.declaration {
 					l.errorAt(lhs, "EntityRef.Get view storage must keep one static archetype target")
 					continue
@@ -10455,7 +10509,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			continue
 		}
 		if len(destinations[i].places) == 0 {
-			destinations[i] = l.expr(lhs)
+			destinations[i] = l.operand(lhs)
 		}
 		if destinations[i].immutablePackage {
 			l.errorAt(lhs, "package static values are immutable in callbacks")
@@ -10814,7 +10868,7 @@ func blankExpr(expr ast.Expr) bool {
 
 func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerValue) {
 	if op != token.DEFINE {
-		destination := l.expr(target)
+		destination := l.operand(target)
 		if destination.aggregateLoad != nil {
 			l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
 		} else if destination.aggregateIndex != nil {

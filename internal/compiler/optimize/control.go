@@ -13,9 +13,16 @@ type FoldConstantControl struct{}
 func (FoldConstantControl) Name() string { return "FoldConstantControl" }
 
 func (FoldConstantControl) Run(_ Context, function *ir.Function) error {
+	return foldConstantControl(function, false)
+}
+
+func foldConstantControl(function *ir.Function, keepLoops bool) error {
 	for _, block := range function.Blocks {
 		switch terminator := block.Terminator.(type) {
 		case ir.Branch:
+			if keepLoops && terminator.Kind == ir.BranchLoop {
+				continue
+			}
 			if terminator.True == terminator.False {
 				if expressionHasEffects(terminator.Condition) {
 					block.Instructions = append(block.Instructions, ir.Eval{Value: ir.RuntimeCall{Function: resource.RuntimeFunctionExecute, Args: []ir.Expr{terminator.Condition}, Pure: true}})

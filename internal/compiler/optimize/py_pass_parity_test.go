@@ -33,6 +33,9 @@ type pythonDifference struct {
 }
 
 func pythonDifferenceReason(difference pythonDifference) string {
+	if difference.Checkpoint == "toSSA" && (difference.Case == "linear_constant" || difference.Case == "diamond_constant" || difference.Case == "allocation_4095" || difference.Case == "allocation_4096") {
+		return "Go runs JS-visible constant propagation and zero folding before toSSA; final allocation and semantic execution match"
+	}
 	if difference.Checkpoint == "toSSA" && (difference.Case == "loop_memory" || difference.Case == "readonly_cse_loop") {
 		if strings.Contains(difference.Path, "/instructions/length") || strings.Contains(difference.Path, "/arguments/length") || strings.Contains(difference.Path, "/version") {
 			return "Go materializes original local reads on otherwise undefined Phi edges to require complete reachable-predecessor coverage; Py omits those inputs. These unused loop Phi values disappear at the next cleanup checkpoint, and final execution is compared independently"
@@ -409,7 +412,7 @@ func TestPinnedPythonStandardPipelineCheckpoints(t *testing.T) {
 		name  string
 		count int
 	}{
-		{"toSSA", 5}, {"firstSCCPCleanup", 9}, {"secondSCCP", 15}, {"fromSSA", 31}, {"allocate", 41},
+		{"toSSA", 7}, {"firstSCCPCleanup", 11}, {"secondSCCP", 17}, {"fromSSA", 33}, {"allocate", 44},
 	}
 	builders, _ := pipelineFixtureBuilders(t)
 	for _, caseName := range sortedKeys(builders) {
@@ -798,7 +801,7 @@ func TestPinnedPythonAllocationOverflowBoundary(t *testing.T) {
 			continue
 		}
 		function := builders[item.Name]()
-		err := runStandardPrefix(function, 41)
+		err := runStandardPrefix(function, 44)
 		if err == nil || !strings.Contains(err.Error(), "4096") {
 			t.Fatalf("%s Go allocation error = %v", item.Name, err)
 		}

@@ -119,12 +119,9 @@ func simplifyAlgebraChanged(e ir.Expr) (ir.Expr, bool) {
 	changed := false
 	identityOperation := false
 	switch call.Function {
-	case resource.RuntimeFunctionAdd, resource.RuntimeFunctionMultiply:
+	case resource.RuntimeFunctionMultiply:
 		identityOperation = true
-		identity := float64(0)
-		if call.Function == resource.RuntimeFunctionMultiply {
-			identity = 1
-		}
+		identity := float64(1)
 		args := make([]ir.Expr, 0, len(call.Args))
 		for _, arg := range call.Args {
 			if !is(arg, identity) {

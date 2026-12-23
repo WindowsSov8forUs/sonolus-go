@@ -5,9 +5,12 @@ package main
 import (
 	"math"
 
+	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
 )
+
+func k(x float64) float64 { return x }
 
 type AaNegZero struct {
 	play.Archetype `archetype:"name=AaNegZero"`
@@ -17,6 +20,15 @@ func (*AaNegZero) UpdateSequential() {
 	for i := 0; i < 1; i++ {
 		Mem.O0 = -float64(i)
 	}
+}
+
+type A0FoldNegZero struct {
+	play.Archetype `archetype:"name=A0FoldNegZero"`
+}
+
+func (*A0FoldNegZero) UpdateSequential() {
+	v := k(0)
+	Mem.O0 = -v
 }
 
 type CcDivZero struct {
@@ -68,4 +80,762 @@ func (*FoldMod) UpdateSequential() {
 	Mem.O1 = native.Mod(7, 5, 0.2)
 	Mem.O2 = native.Mod(17, 5, 3)
 	Mem.O3 = native.Mod(17.5)
+}
+
+type F8LiteralZero struct {
+	play.Archetype `archetype:"name=F8LiteralZero"`
+}
+
+func (*F8LiteralZero) UpdateSequential() {
+	v := 0.0
+	Mem.O0 = v * (Mem.N0 / Mem.N1)
+}
+
+type F8ExprZero struct {
+	play.Archetype `archetype:"name=F8ExprZero"`
+}
+
+func (*F8ExprZero) UpdateSequential() {
+	v := 0 * Mem.A0
+	v *= Mem.N0 / Mem.N1
+	Mem.O0 = v
+}
+
+type IfElseBothZero struct {
+	play.Archetype `archetype:"name=IfElseBothZero"`
+}
+
+func (*IfElseBothZero) UpdateSequential() {
+	z := k(5)
+	if Mem.A0 > 0 {
+		z = 0
+	} else {
+		z = 0
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type HelperOneReturn struct {
+	play.Archetype `archetype:"name=HelperOneReturn"`
+}
+
+func (*HelperOneReturn) UpdateSequential() {
+	zero := func() float64 { return 0 }
+	Mem.O0 = zero() * (Mem.A1 / Mem.N0)
+}
+
+type HelperMultiReturn struct {
+	play.Archetype `archetype:"name=HelperMultiReturn"`
+}
+
+func (*HelperMultiReturn) UpdateSequential() {
+	pick := func(a float64) float64 {
+		if a > 0 {
+			return 0
+		}
+		return 0
+	}
+	z := pick(Mem.A0)
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type HelperSwitchReturn struct {
+	play.Archetype `archetype:"name=HelperSwitchReturn"`
+}
+
+func (*HelperSwitchReturn) UpdateSequential() {
+	pick := func(a float64) float64 {
+		switch a {
+		case 1:
+			return 0
+		case 2:
+			return 0
+		default:
+			return 0
+		}
+	}
+	z := pick(Mem.N0)
+	Mem.O0 = z * (Mem.A1 / Mem.N1)
+}
+
+type NestedEffectReturn struct {
+	play.Archetype `archetype:"name=NestedEffectReturn"`
+}
+
+func (*NestedEffectReturn) UpdateSequential() {
+	inner := func(a float64) float64 { return 0 }
+	outer := func(a float64) float64 {
+		Mem.S0 += a
+		return inner(a)
+	}
+	Mem.O0 = outer(Mem.A0) * (Mem.A1 / Mem.N0)
+}
+
+type ConstCondChain struct {
+	play.Archetype `archetype:"name=ConstCondChain"`
+}
+
+func (*ConstCondChain) UpdateSequential() {
+	f := func(a float64) float64 {
+		if a > 1 {
+			return 5
+		}
+		return 0
+	}
+	g := func(a float64) float64 {
+		if f(a) > 1 {
+			return 7
+		}
+		return f(a)
+	}
+	h := func(a float64) float64 {
+		if g(a) > 1 {
+			return 7
+		}
+		return g(a)
+	}
+	Mem.O0 = h(0) * (Mem.A1 / Mem.N0)
+}
+
+type IfHidesPrefix struct {
+	play.Archetype `archetype:"name=IfHidesPrefix"`
+}
+
+func (*IfHidesPrefix) UpdateSequential() {
+	g := func(a float64) float64 {
+		r := k(0)
+		if a > 0 {
+			r = 0
+		}
+		return r
+	}
+	f := func(a float64) float64 {
+		if g(a) > 1 {
+			return 5
+		}
+		return 0
+	}
+	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
+}
+
+type LoopOnlyReturn struct {
+	play.Archetype `archetype:"name=LoopOnlyReturn"`
+}
+
+func (*LoopOnlyReturn) UpdateSequential() {
+	f := func(a float64) float64 {
+		for {
+			Mem.S0 += a
+			return 0
+		}
+	}
+	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
+}
+
+type RangeFuncReturn struct {
+	play.Archetype `archetype:"name=RangeFuncReturn"`
+}
+
+func (*RangeFuncReturn) UpdateSequential() {
+	each := func(yield func() bool) { _ = yield() }
+	f := func() float64 {
+		for range each {
+			return 0
+		}
+		return 5
+	}
+	Mem.O0 = f() * (Mem.A1 / Mem.N0)
+}
+
+type ShortCircuitOr struct {
+	play.Archetype `archetype:"name=ShortCircuitOr"`
+}
+
+func (*ShortCircuitOr) UpdateSequential() {
+	z := k(1)
+	if Mem.A0 > 0 || k(1) > 0 {
+		z = 0
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type ShortCircuitAndCarry struct {
+	play.Archetype `archetype:"name=ShortCircuitAndCarry"`
+}
+
+func (*ShortCircuitAndCarry) UpdateSequential() {
+	g := func(a float64) float64 {
+		Mem.S0 += a
+		return 0
+	}
+	c := k(1)
+	z := k(0)
+	if c > 0 && g(Mem.A0) > 1 {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type NamedReturnAssign struct {
+	play.Archetype `archetype:"name=NamedReturnAssign"`
+}
+
+func (*NamedReturnAssign) UpdateSequential() {
+	g := func(a float64) float64 {
+		Mem.S0 += a
+		return 0
+	}
+	f := func(a float64) (r float64) {
+		r = g(a)
+		if r > 1 {
+			return 5
+		}
+		return 0
+	}
+	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
+}
+
+type WhileConstCond struct {
+	play.Archetype `archetype:"name=WhileConstCond"`
+}
+
+func (*WhileConstCond) UpdateSequential() {
+	z, c := k(0), k(0)
+	for c > 1 {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type AddMinusZero struct {
+	play.Archetype `archetype:"name=AddMinusZero"`
+}
+
+func (*AddMinusZero) UpdateSequential() {
+	f := func(a float64) float64 {
+		if a > 0 {
+			return 0
+		}
+		return 0
+	}
+	Mem.O0 = 1 / (f(Mem.A0) + -Mem.N0)
+	Mem.O1 = 1 / (f(1) + -Mem.N0)
+	v := k(0)
+	Mem.O2 = 1 / (v + Mem.A1)
+}
+
+type LateZeroSpill struct {
+	play.Archetype `archetype:"name=LateZeroSpill"`
+}
+
+func (*LateZeroSpill) UpdateSequential() {
+	c := k(3)
+	f := func(a float64) float64 {
+		if a > 0 {
+			return 3
+		}
+		return 3
+	}
+	c = f(Mem.A0)
+	Mem.O0 = (c - 3) * (Mem.A1 / Mem.N0)
+}
+
+type CheckedDivide struct {
+	play.Archetype `archetype:"name=CheckedDivide"`
+}
+
+func (*CheckedDivide) UpdateSequential() {
+	h := func(i int) float64 {
+		_ = 7 / (i*i + 1)
+		return 0
+	}
+	Mem.O0 = h(int(Mem.N0)) * (Mem.A1 / Mem.N1)
+}
+
+type CheckedHelper struct {
+	play.Archetype `archetype:"name=CheckedHelper"`
+}
+
+func (*CheckedHelper) UpdateSequential() {
+	arr := [4]float64{Mem.A0, Mem.A1, 1, 2}
+	h := func(i int) float64 {
+		v := arr[i]
+		_ = v
+		return 0
+	}
+	z := h(int(Mem.N0))
+	Mem.O0 = h(int(Mem.N0)) * (Mem.A1 / Mem.N1)
+	Mem.O1 = z * (Mem.A1 / Mem.N1)
+}
+
+type TupleConst struct {
+	play.Archetype `archetype:"name=TupleConst"`
+}
+
+func (*TupleConst) UpdateSequential() {
+	z := k(0)
+	h := func(a float64) (float64, float64) { Mem.S0 += a; return 0, 1 }
+	m, q := h(Mem.A0)
+	if m > q {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type PtrFieldSet struct {
+	play.Archetype `archetype:"name=PtrFieldSet"`
+}
+
+func (*PtrFieldSet) UpdateSequential() {
+	type pair struct{ x, y float64 }
+	g := func(a float64) float64 { Mem.S0 += a; return 0 }
+	z := k(0)
+	q := &pair{2, 1}
+	q.x = g(Mem.A0)
+	if q.x > q.y {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type LiteralDirect struct {
+	play.Archetype `archetype:"name=LiteralDirect"`
+}
+
+func (*LiteralDirect) UpdateSequential() {
+	type pair struct{ x, y float64 }
+	g := func(a float64) float64 { Mem.S0 += a; return 0 }
+	z := k(0)
+	if (pair{g(Mem.A0), 1}).x > 1 {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type NewVar struct {
+	play.Archetype `archetype:"name=NewVar"`
+}
+
+func (*NewVar) UpdateSequential() {
+	g := func(a float64) float64 { Mem.S0 += a; return 0 }
+	z := k(0)
+	q := new(float64)
+	*q = g(Mem.A0)
+	if *q > 1 {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type BoolTwoExit struct {
+	play.Archetype `archetype:"name=BoolTwoExit"`
+}
+
+func (*BoolTwoExit) UpdateSequential() {
+	z := k(0)
+	h := func(a float64) bool {
+		if a > 0 {
+			return true
+		}
+		return true
+	}
+	if h(Mem.A0) {
+		z = 0
+	} else {
+		z = 3
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type LoopKeptAfterStep struct {
+	play.Archetype `archetype:"name=LoopKeptAfterStep"`
+}
+
+func (*LoopKeptAfterStep) UpdateSequential() {
+	z := k(5)
+	q := k(0)
+	c := k(1)
+	for c > 0 {
+		z = 0
+		break
+	}
+	if q > 0 {
+		Mem.O1 = 1
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type PtrOuterSet struct {
+	play.Archetype `archetype:"name=PtrOuterSet"`
+}
+
+func (*PtrOuterSet) UpdateSequential() {
+	o := k(5)
+	h := func(p *float64) float64 { *p = Mem.A0; return 0 }
+	Mem.O0 = h(&o) * (Mem.A1 / Mem.N0)
+	Mem.O1 = o
+}
+
+type TupleCalls struct {
+	play.Archetype `archetype:"name=TupleCalls"`
+}
+
+func (*TupleCalls) UpdateSequential() {
+	g := func(a float64) float64 { Mem.S0 += a; return 0 }
+	z := k(0)
+	h := func(a float64) (float64, float64) { return g(a), 1 }
+	m, q := h(Mem.A0)
+	if m > q {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+}
+
+type NegDiv struct {
+	play.Archetype `archetype:"name=NegDiv"`
+}
+
+func (*NegDiv) UpdateSequential() {
+	h := func(a float64) float64 { Mem.S0 += a; return 0 }
+	Mem.O0 = Mem.A1 / -h(Mem.A0)
+}
+
+type ReturnFieldDirect struct {
+	play.Archetype `archetype:"name=ReturnFieldDirect"`
+}
+
+func (*ReturnFieldDirect) UpdateSequential() {
+	h := func(a float64) sonolus.Vec2 { Mem.S0 += a; return sonolus.NewVec2(0, 1) }
+	z := k(0)
+	if h(Mem.A0).X > 0 {
+		z = 5
+	}
+	Mem.O0 = z * (Mem.A1 / Mem.N0)
+	Mem.O1 = h(Mem.A0).X * (Mem.A1 / Mem.N0)
+}
+
+type DotEffect struct {
+	play.Archetype `archetype:"name=DotEffect"`
+}
+
+func (*DotEffect) UpdateSequential() {
+	h := func(a float64) sonolus.Vec2 { Mem.S0 += a; return sonolus.NewVec2(0, 0) }
+	Mem.O0 = h(Mem.A0).Dot(sonolus.NewVec2(1, 1)) * (Mem.A1 / Mem.N0)
+	q := k(0)
+	if h(Mem.A0).Dot(sonolus.NewVec2(1, 1)) > 0 {
+		q = 1
+	}
+	Mem.O1 = q * (Mem.A1 / Mem.N0)
+}
+
+type OuterCount struct {
+	play.Archetype `archetype:"name=OuterCount"`
+}
+
+func (*OuterCount) UpdateSequential() {
+	n := k(0)
+	next := func() float64 { n++; return 0 }
+	Mem.O0 = next() * (Mem.A1 / Mem.N0)
+	Mem.O1 = next() * (Mem.A1 / Mem.N0)
+	Mem.O2 = n
+}
+
+type ChainDead struct {
+	play.Archetype `archetype:"name=ChainDead"`
+}
+
+func (*ChainDead) UpdateSequential() {
+	n := Mem.A0
+	next := func() float64 { n += 1; return 0 }
+	Mem.O0 = next() * (Mem.A1 / Mem.N0)
+	Mem.O1 = next() * (Mem.A1 / Mem.N0)
+}
+
+type LoopSelf struct {
+	play.Archetype `archetype:"name=LoopSelf"`
+}
+
+func (*LoopSelf) UpdateSequential() {
+	z := k(5)
+	h := func() float64 { z += 1; return 0 }
+	for i := 0; i < 2; i++ {
+		Mem.O0 = h() * (Mem.A1 / Mem.N0)
+	}
+}
+
+type IdxVar struct {
+	play.Archetype `archetype:"name=IdxVar"`
+}
+
+func (*IdxVar) UpdateSequential() {
+	arr := [2]float64{5, 0}
+	i := 1
+	Mem.O0 = arr[i] * (Mem.A1 / Mem.N0)
+}
+
+type IdxEffectIf struct {
+	play.Archetype `archetype:"name=IdxEffectIf"`
+}
+
+func (*IdxEffectIf) UpdateSequential() {
+	arr := [2]float64{5, 0}
+	g := func(a float64) int { Mem.S0 += a; return 1 }
+	q := k(0)
+	if arr[g(Mem.A0)] > 1 {
+		q = 1
+	}
+	Mem.O0 = q * (Mem.A1 / Mem.N0)
+}
+
+type MovedRead struct {
+	play.Archetype `archetype:"name=MovedRead"`
+}
+
+func (*MovedRead) UpdateSequential() {
+	s := Mem.A0
+	next := func() float64 { s = s*3 + 1; return 0 }
+	Mem.O0 = next()*(Mem.A1/Mem.N0) + s
+}
+
+type MovedReadTwice struct {
+	play.Archetype `archetype:"name=MovedReadTwice"`
+}
+
+func (*MovedReadTwice) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	h := func(a float64) float64 { z = a * 2; return 0 }
+	Mem.O0 = h(q)*(Mem.A1/Mem.N0) + z*z
+}
+
+type MovedPastWrite struct {
+	play.Archetype `archetype:"name=MovedPastWrite"`
+}
+
+func (*MovedPastWrite) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	h := func() float64 { z = q; return 0 }
+	Mem.O0 = h() * (Mem.A1 / Mem.N0)
+	Mem.O1 = z + q
+}
+
+type MovedTwoSources struct {
+	play.Archetype `archetype:"name=MovedTwoSources"`
+}
+
+func (*MovedTwoSources) UpdateSequential() {
+	q := Mem.A0
+	z := Mem.S1
+	h := func() float64 { z = q * 2; return 0 }
+	w := k(0)
+	if Mem.S0 > 0 {
+		w = h() * (Mem.A1 / Mem.N0)
+	}
+	Mem.O0 = w + z
+}
+
+type MovedLoopSelf struct {
+	play.Archetype `archetype:"name=MovedLoopSelf"`
+}
+
+func (*MovedLoopSelf) UpdateSequential() {
+	z := k(0)
+	h := func() float64 { z = z*3 + 1; return 0 }
+	t := k(0)
+	for i := 0; i < 2; i++ {
+		z = float64(i)
+		t += h()*(Mem.A1/Mem.N0) + z
+	}
+	Mem.O0 = t
+}
+
+type MovedAfterFold struct {
+	play.Archetype `archetype:"name=MovedAfterFold"`
+}
+
+func (*MovedAfterFold) UpdateSequential() {
+	z := k(0)
+	h := func() float64 { z = z*2 + 1; return 0 }
+	w := h() * (Mem.A1 / Mem.N0)
+	if Mem.S0 > 1 {
+		z = z*2 + 1
+	}
+	Mem.O0 = w + z + w
+}
+
+type MovedDeadRead struct {
+	play.Archetype `archetype:"name=MovedDeadRead"`
+}
+
+func (*MovedDeadRead) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	h := func() float64 { z = q * 2; return 0 }
+	d := k(0)
+	_ = d
+	w := h() * (Mem.A1 / Mem.N0)
+	d = z + 1
+	Mem.O0 = w + z
+}
+
+type MovedOtherStore struct {
+	play.Archetype `archetype:"name=MovedOtherStore"`
+}
+
+func (*MovedOtherStore) UpdateSequential() {
+	q := Mem.A0
+	z := Mem.S1
+	h := func() float64 { z = q * 2; return 0 }
+	for i := 0; i < 2; i++ {
+		z = z + h()*(Mem.A1/Mem.N0) + z
+	}
+	Mem.O0 = z
+}
+
+type MovedOtherGone struct {
+	play.Archetype `archetype:"name=MovedOtherGone"`
+}
+
+func (*MovedOtherGone) UpdateSequential() {
+	q := Mem.A0
+	r := Mem.S1
+	z := r + 1
+	h := func() float64 { z = q * 2; return 0 }
+	Mem.O1 = z
+	w := h() * (Mem.A1 / Mem.N0)
+	if Mem.S0 > 1 {
+		r = q
+	}
+	Mem.O0 = w + z + w
+	Mem.O2 = r
+}
+
+type MovedOtherDead struct {
+	play.Archetype `archetype:"name=MovedOtherDead"`
+}
+
+func (*MovedOtherDead) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	t := k(0)
+	h := func() float64 { z = q * 2; return 0 }
+	for i := 0; i < 2; i++ {
+		t = t + h()*(Mem.A1/Mem.N0) + z
+		z = z * 3
+	}
+	Mem.O0 = t
+}
+
+type MovedParam struct {
+	play.Archetype `archetype:"name=MovedParam"`
+}
+
+func (*MovedParam) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	h := func(a float64) float64 { z = a * 2; return 0 }
+	x := h(q)
+	y := x * (Mem.A1 / Mem.N0)
+	Mem.O0 = y + z
+}
+
+type MovedInputAfter struct {
+	play.Archetype `archetype:"name=MovedInputAfter"`
+}
+
+func (*MovedInputAfter) UpdateSequential() {
+	q := k(0)
+	q = Mem.A0
+	s := k(5)
+	h := func() float64 { s = q * 2; return 0 }
+	w := h() * (Mem.A1 / Mem.N0)
+	q = Mem.S0
+	Mem.O0 = w + s
+	Mem.O1 = q * q
+}
+
+type MovedInputChanged struct {
+	play.Archetype `archetype:"name=MovedInputChanged"`
+}
+
+func (*MovedInputChanged) UpdateSequential() {
+	q := k(0)
+	q = Mem.A0
+	s := k(5)
+	h := func() float64 { s = q * 2; return 0 }
+	w := h() * (Mem.A1 / Mem.N0)
+	if Mem.S0 > 0 {
+		q = Mem.S1
+	}
+	Mem.O0 = w + s
+	Mem.O1 = q * q
+}
+
+type MovedInputDead struct {
+	play.Archetype `archetype:"name=MovedInputDead"`
+}
+
+func (*MovedInputDead) UpdateSequential() {
+	q := k(0)
+	q = Mem.A0
+	s := k(5)
+	h := func() float64 { s = q * 2; return 0 }
+	Mem.O1 = q
+	w := h() * (Mem.A1 / Mem.N0)
+	if Mem.S0 > 0 {
+		q = Mem.S1
+	}
+	Mem.O0 = w + s
+}
+
+type MovedPastRandom struct {
+	play.Archetype `archetype:"name=MovedPastRandom"`
+}
+
+func (*MovedPastRandom) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	h := func() float64 { z = q * 2; return 0 }
+	w := h() * (Mem.A1 / Mem.N0)
+	r := native.Random(0, 1)
+	if r > 5 {
+		w = 3
+	}
+	Mem.O0 = w + z
+	Mem.O1 = q
+}
+
+type IdxWriteConst struct {
+	play.Archetype `archetype:"name=IdxWriteConst"`
+}
+
+func (*IdxWriteConst) UpdateSequential() {
+	t := [2]float64{5, Mem.A0}
+	i := 0
+	t[i] = 0
+	Mem.O0 = t[i] * (Mem.A1 / Mem.N0)
+}
+
+type MovedPastLog struct {
+	play.Archetype `archetype:"name=MovedPastLog"`
+}
+
+func (*MovedPastLog) UpdateSequential() {
+	z := k(5)
+	h := func() float64 { z = Mem.A0 * 2; return 0 }
+	w := h() * (Mem.A1 / Mem.N0)
+	native.DebugLog(1)
+	Mem.O0 = w + z
+}
+
+type MovedPastCall struct {
+	play.Archetype `archetype:"name=MovedPastCall"`
+}
+
+func (*MovedPastCall) UpdateSequential() {
+	q := Mem.A0
+	z := k(5)
+	h := func() float64 { z = q * 2; return 0 }
+	Mem.O0 = h()*(Mem.A1/Mem.N0) + native.Set(2000, 14, 1) + z
 }

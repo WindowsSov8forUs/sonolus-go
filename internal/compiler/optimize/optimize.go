@@ -130,18 +130,22 @@ func NewOptimizer(level Level) *Optimizer {
 	switch level {
 	case LevelMinimal:
 		optimizer.passes = []Pass{
+			VisibleConstants{},
+			FoldVisibleZeros{},
 			FoldConstantControl{},
 			RemoveUnreachable{},
 			CoalesceFlow{},
 			RemoveNoOps{},
 			RemoveUnreachable{},
+			SpillLateZeros{},
 			AllocateBasic{},
 			RenumberBlocks{},
 		}
 	case LevelFast:
-		optimizer.passes = []Pass{CoalesceFlow{}, RemoveUnreachable{}, TryAllocateBasic{}, CoalesceFlow{}, RenumberBlocks{}}
+		optimizer.passes = []Pass{VisibleConstants{}, FoldVisibleZeros{}, CoalesceFlow{}, RemoveUnreachable{}, SpillLateZeros{}, TryAllocateBasic{}, CoalesceFlow{}, RenumberBlocks{}}
 	case LevelStandard:
 		optimizer.passes = []Pass{
+			VisibleConstants{}, FoldVisibleZeros{},
 			CoalesceFlow{}, RemoveUnreachable{}, DeadCodeElimination{}, CoalesceSmallConditionalBlocks{},
 			ToSSA{}, SparseConditionalConstantPropagation{}, RemoveUnreachable{}, DeadCodeElimination{}, CoalesceFlow{},
 			NormalizeBlocks{}, InlineVars{}, DeadCodeElimination{}, InlineVars{}, CoalesceFlow{},
@@ -149,7 +153,7 @@ func NewOptimizer(level Level) *Optimizer {
 			RewriteToSwitch{}, InlineVars{Aggressive: true}, UnflattenAssociativeOps{}, LoopInvariantCodeMotion{}, CommonSubexpressionElimination{}, NormalizeBlocks{},
 			FlattenAssociativeOps{}, InlineVars{}, DeadCodeElimination{}, FlattenAssociativeOps{}, RemoveRedundantArguments{},
 			FromSSA{}, CoalesceFlow{}, AdvancedDeadCodeElimination{}, CopyCoalesce{}, AdvancedDeadCodeElimination{}, CoalesceFlow{}, InlineVars{}, AdvancedDeadCodeElimination{}, NormalizeSwitch{}, CombineExitBlocks{},
-			Allocate{}, RenumberBlocks{},
+			SpillLateZeros{}, Allocate{}, RenumberBlocks{},
 		}
 	}
 	for index, pass := range optimizer.passes {
@@ -179,7 +183,6 @@ func (o *Optimizer) Optimize(context Context, function *ir.Function) (*ir.Functi
 		return nil, fmt.Errorf("optimize %s input: %w", contextLabel(context, function), err)
 	}
 	result := CloneFunction(function)
-	clearFrontendMarks(result)
 	context.analyses = newAnalysisManager()
 	for passIndex, pass := range o.passes {
 		if managed, ok := pass.(ManagedPass); ok {
