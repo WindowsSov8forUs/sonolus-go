@@ -958,6 +958,9 @@ func BenchmarkCompilerStages(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
+			if err := frontend.PlaceConstantTables(optimized); err != nil {
+				b.Fatal(err)
+			}
 			b.Run("backend", func(b *testing.B) {
 				for range b.N {
 					if _, backendErr := backend.Compile(optimized); backendErr != nil {
