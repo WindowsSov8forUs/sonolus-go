@@ -58,3 +58,14 @@ func (*FoldLerpRemap) UpdateSequential() {
 	Mem.S0 = native.RemapClamped(2, 2, 10, 20, 5)
 	Mem.S1 = native.RemapClamped(2, 2, 10, 20, 1)
 }
+
+type FoldMod struct {
+	play.Archetype `archetype:"name=FoldMod"`
+}
+
+func (*FoldMod) UpdateSequential() {
+	Mem.O0 = native.Mod(7, 0.2)
+	Mem.O1 = native.Mod(7, 5, 0.2)
+	Mem.O2 = native.Mod(17, 5, 3)
+	Mem.O3 = native.Mod(17.5)
+}

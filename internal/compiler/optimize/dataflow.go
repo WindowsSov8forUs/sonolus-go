@@ -707,6 +707,15 @@ func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
 			result = math.Pow(result, value)
 		}
 		return finiteConstant(result)
+	case resource.RuntimeFunctionMod:
+		if len(a) == 0 {
+			return 0, true
+		}
+		result = a[0]
+		for _, value := range a[1:] {
+			result = math.Mod(math.Mod(result, value)+value, value)
+		}
+		return finiteConstant(result)
 	}
 	if len(a) == 1 {
 		switch op {
@@ -758,10 +767,6 @@ func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
 	}
 	if len(a) == 2 {
 		switch op {
-		case resource.RuntimeFunctionMod:
-			if a[1] != 0 {
-				result, ok = a[0]-math.Floor(a[0]/a[1])*a[1], true
-			}
 		case resource.RuntimeFunctionRem:
 			if a[1] != 0 {
 				result, ok = math.Mod(a[0], a[1]), true

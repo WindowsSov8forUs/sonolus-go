@@ -22,6 +22,8 @@ var jsParityCases = []struct {
 	{"FoldClampReversed", map[int]float64{4: 3, 5: 3, 6: 3}, allLevels},
 	{"ZeroMinus", map[int]float64{4: math.Inf(1)}, allLevels},
 	{"FoldLerpRemap", map[int]float64{4: 0.1, 5: 0.27999999999999997, 6: 0.1, 7: 0.3, 8: 0.3, 2: 20, 3: 10}, allLevels},
+	// -O 0 and -O 1 leave Mod to the runtime, whose formula is unconfirmed.
+	{"FoldMod", map[int]float64{4: 0.19999999999999962, 5: 0.1999999999999999, 6: 2, 7: 17.5}, []optimize.Level{optimize.LevelStandard}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
