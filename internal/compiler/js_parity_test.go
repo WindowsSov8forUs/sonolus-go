@@ -21,6 +21,7 @@ var jsParityCases = []struct {
 	{"CcDivZero", map[int]float64{4: math.Inf(1)}, allLevels},
 	{"FoldClampReversed", map[int]float64{4: 3, 5: 3, 6: 3}, allLevels},
 	{"ZeroMinus", map[int]float64{4: math.Inf(1)}, allLevels},
+	{"FoldLerpRemap", map[int]float64{4: 0.1, 5: 0.27999999999999997, 6: 0.1, 7: 0.3, 8: 0.3, 2: 20, 3: 10}, allLevels},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

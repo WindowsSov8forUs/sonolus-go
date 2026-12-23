@@ -44,3 +44,17 @@ type ZeroMinus struct {
 func (*ZeroMinus) UpdateSequential() {
 	Mem.O0 = 1 / (0 - Mem.N0)
 }
+
+type FoldLerpRemap struct {
+	play.Archetype `archetype:"name=FoldLerpRemap"`
+}
+
+func (*FoldLerpRemap) UpdateSequential() {
+	Mem.O0 = native.Lerp(1000, 0.1, 1)
+	Mem.O1 = native.Lerp(0.1, 0.7, 0.3)
+	Mem.O2 = native.LerpClamped(1000, 0.1, 2)
+	Mem.O3 = native.Remap(1, 7, 100, 0.3, 7)
+	Mem.O4 = native.RemapClamped(1, 7, 100, 0.3, 9)
+	Mem.S0 = native.RemapClamped(2, 2, 10, 20, 5)
+	Mem.S1 = native.RemapClamped(2, 2, 10, 20, 1)
+}
