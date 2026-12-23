@@ -807,7 +807,7 @@ func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
 	if len(a) == 3 {
 		switch op {
 		case resource.RuntimeFunctionClamp:
-			result, ok = math.Min(math.Max(a[0], a[1]), a[2]), true
+			result, ok = math.Max(a[1], math.Min(a[2], a[0])), true
 		case resource.RuntimeFunctionLerp:
 			result, ok = a[0]+(a[1]-a[0])*a[2], true
 		case resource.RuntimeFunctionLerpClamped:

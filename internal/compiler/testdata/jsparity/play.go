@@ -26,3 +26,13 @@ type CcDivZero struct {
 func (*CcDivZero) UpdateSequential() {
 	Mem.O0 = math.Max(Mem.A0, 1) / native.Set(2000, 14, 0)
 }
+
+type FoldClampReversed struct {
+	play.Archetype `archetype:"name=FoldClampReversed"`
+}
+
+func (*FoldClampReversed) UpdateSequential() {
+	Mem.O0 = native.Clamp(5, 3, 1)
+	Mem.O1 = native.Clamp(2, 3, 1)
+	Mem.O2 = native.Clamp(0, 3, 1)
+}
