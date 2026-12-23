@@ -50,9 +50,10 @@ func (RuntimeCall) expr() {}
 type Place interface{ place() }
 
 type LocalPlace struct {
-	ID     int
-	Name   string
-	Offset int
+	ID       int
+	Name     string
+	Offset   int
+	Variable bool // meaningful only on Store.Place; cleared before allocation
 }
 
 func (LocalPlace) place() {}
@@ -109,13 +110,34 @@ func (Eval) instruction() {}
 
 type Terminator interface{ terminator() }
 
-type Jump struct{ Target int }
+// Exit marks a jump that delivers a helper return or a short-circuit branch result.
+type Exit struct {
+	Places []LocalPlace
+	Loop   bool
+	From   int
+	At     int
+}
+
+type Jump struct {
+	Target int
+	Exit   *Exit
+}
 
 func (Jump) terminator() {}
+
+// BranchKind uses int so callback_cache.go can reflect over *ir.Function directly.
+type BranchKind int
+
+const (
+	BranchNormal BranchKind = iota
+	BranchLoop
+	BranchGuard
+)
 
 type Branch struct {
 	Condition   Expr
 	True, False int
+	Kind        BranchKind
 }
 
 func (Branch) terminator() {}

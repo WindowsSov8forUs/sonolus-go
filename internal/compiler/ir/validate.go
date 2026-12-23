@@ -294,8 +294,24 @@ func validateTerminator(term Terminator, fn *Function) error {
 	}
 	switch value := term.(type) {
 	case Jump:
+		if value.Exit != nil {
+			if value.Exit.From < -1 || value.Exit.From >= len(fn.Blocks) {
+				return fmt.Errorf("jump exit start block %d is out of range", value.Exit.From)
+			}
+			if value.Exit.At < 0 {
+				return fmt.Errorf("jump exit start instruction %d is negative", value.Exit.At)
+			}
+			for _, place := range value.Exit.Places {
+				if err := validateLocalPlace(place, fn); err != nil {
+					return fmt.Errorf("jump exit place: %w", err)
+				}
+			}
+		}
 		return target(value.Target)
 	case Branch:
+		if value.Kind != BranchNormal && value.Kind != BranchLoop && value.Kind != BranchGuard {
+			return fmt.Errorf("branch has invalid kind %d", value.Kind)
+		}
 		if err := validateExpr(value.Condition, fn); err != nil {
 			return err
 		}

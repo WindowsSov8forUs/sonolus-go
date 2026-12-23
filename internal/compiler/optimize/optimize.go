@@ -179,6 +179,7 @@ func (o *Optimizer) Optimize(context Context, function *ir.Function) (*ir.Functi
 		return nil, fmt.Errorf("optimize %s input: %w", contextLabel(context, function), err)
 	}
 	result := CloneFunction(function)
+	clearFrontendMarks(result)
 	context.analyses = newAnalysisManager()
 	for passIndex, pass := range o.passes {
 		if managed, ok := pass.(ManagedPass); ok {
@@ -210,6 +211,34 @@ func (o *Optimizer) Optimize(context Context, function *ir.Function) (*ir.Functi
 		}
 	}
 	return result, nil
+}
+
+// clearFrontendMarks removes exit, branch-kind, and Store variable marks so later passes
+// do not maintain them or leave stale local IDs after allocation.
+func clearFrontendMarks(f *ir.Function) {
+	for _, b := range f.Blocks {
+		for i, in := range b.Instructions {
+			if st, ok := in.(ir.Store); ok {
+				if p, ok := st.Place.(ir.LocalPlace); ok && p.Variable {
+					p.Variable = false
+					st.Place = p
+					b.Instructions[i] = st
+				}
+			}
+		}
+		switch t := b.Terminator.(type) {
+		case ir.Jump:
+			if t.Exit != nil {
+				t.Exit = nil
+				b.Terminator = t
+			}
+		case ir.Branch:
+			if t.Kind != ir.BranchNormal {
+				t.Kind = ir.BranchNormal
+				b.Terminator = t
+			}
+		}
+	}
 }
 
 func contextLabel(context Context, function *ir.Function) string {
