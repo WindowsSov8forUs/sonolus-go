@@ -1,9 +1,12 @@
 package compiler
 
 import (
+	"fmt"
 	"math"
+	"reflect"
 	"testing"
 
+	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/mode"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/optimize"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/simexec"
@@ -56,6 +59,50 @@ func TestJSParity(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// Official sonolus.js allows >32 scalar exports (verified with 40 scalar fields);
+// Go array exports expand to 40 slots here to check direct and inherited layouts concisely.
+func TestExportedFieldsHaveNoCapacityLimit(t *testing.T) {
+	directNames := make([]resource.EngineArchetypeDataName, 40)
+	inheritedNames := make([]resource.EngineArchetypeDataName, 40)
+	effects := make([]simexec.SideEffect, 40)
+	for i := range 40 {
+		directNames[i] = resource.EngineArchetypeDataName(fmt.Sprintf("e[%d]", i))
+		if i < 20 {
+			inheritedNames[i] = resource.EngineArchetypeDataName(fmt.Sprintf("e[%d]", i))
+		} else {
+			inheritedNames[i] = resource.EngineArchetypeDataName(fmt.Sprintf("m[%d]", i-20))
+		}
+		effects[i] = simexec.SideEffect{Function: resource.RuntimeFunctionExportValue, Arguments: []float64{float64(i), float64(i)}}
+	}
+	wantNames := map[string][]resource.EngineArchetypeDataName{
+		"Direct40":    directNames,
+		"Inherited40": inheritedNames,
+	}
+	for _, level := range allLevels {
+		artifacts, err := NewCompiler(Options{Optimization: level}, "./testdata/exportedcapacity").Compile(mode.ModePlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, archetype := range artifacts.Play.Archetypes {
+			if archetype.Terminate == nil {
+				continue
+			}
+			seen++
+			result, err := simexec.Execute(artifacts.Play.Nodes, archetype.Terminate.Index, simexec.Request{ROM: artifacts.ROM})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(archetype.Exports, wantNames[string(archetype.Name)]) || !reflect.DeepEqual(result.Effects, effects) {
+				t.Errorf("%s %s: exports %v, effects %v", level, archetype.Name, archetype.Exports, result.Effects)
+			}
+		}
+		if seen != 2 {
+			t.Fatalf("%s: %d archetypes with Terminate, want 2", level, seen)
 		}
 	}
 }

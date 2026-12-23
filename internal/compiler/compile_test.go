@@ -1423,8 +1423,20 @@ func TestGlobalCallbacksRejectUnknownExportedName(t *testing.T) {
 
 func TestArchetypeStorageCapacityIncludesDataAndContainers(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidcapacity")
-	if err == nil || !strings.Contains(err.Error(), "data storage exceeds capacity 32") || !strings.Contains(err.Error(), "memory storage exceeds capacity 64") {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected storage capacity errors, got nil")
+	}
+	for _, want := range []string{
+		"data storage exceeds capacity 32",
+		"memory storage exceeds capacity 64",
+		"shared storage exceeds capacity 32",
+		"DerivedDataOverflow: inherited data storage exceeds capacity 32",
+		"DerivedMemoryOverflow: inherited memory storage exceeds capacity 64",
+		"DerivedSharedOverflow: inherited shared storage exceeds capacity 32",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in error:\n%v", want, err)
+		}
 	}
 }
 

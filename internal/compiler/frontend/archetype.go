@@ -387,8 +387,7 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		}
 	}
 	c.offsets[offsetStorage] += size
-	capacityLimit := map[string]int{"data": 32, "memory": 64, "shared": 32, "exported": 32}[offsetStorage]
-	if c.offsets[offsetStorage] > capacityLimit {
+	if capacityLimit, limited := map[string]int{"data": 32, "memory": 64, "shared": 32}[offsetStorage]; limited && c.offsets[offsetStorage] > capacityLimit {
 		c.errs = append(c.errs, fmt.Errorf("%s: %s storage exceeds capacity %d", fieldPath, offsetStorage, capacityLimit))
 	}
 }
@@ -484,8 +483,7 @@ func inheritArchetypeLayout(derived, base *ArchetypeDeclaration, errs *[]error) 
 		appendField(field, false)
 	}
 	for storage, size := range offsets {
-		limit := map[string]int{"data": 32, "memory": 64, "shared": 32, "exported": 32}[storage]
-		if size > limit {
+		if limit, limited := map[string]int{"data": 32, "memory": 64, "shared": 32}[storage]; limited && size > limit {
 			*errs = append(*errs, fmt.Errorf("%s: inherited %s storage exceeds capacity %d", derived.TypeName, storage, limit))
 			return false
 		}
