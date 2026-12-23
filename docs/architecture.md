@@ -146,7 +146,7 @@ CG-03 在 `dev@ae30fc3` 的独立调查确认了以下因果链。官方 v2.3.15
 - Function 由显式 Block 组成。
 - Terminator 为 Jump、Branch、Switch、Return 或 Unreachable。
 - Value 带 DSL Type 和有序 scalar slots。
-- Place 表示 virtual local、indexed local 或 semantic memory；嵌套动态 entity/array index 在 frontend 中规范化为可组合 affine address。
+- Place 表示 virtual local、indexed local 或 semantic memory；嵌套动态 entity/array index 在 frontend 中规范化为可组合 affine address。`LocalPlace.Variable`（仅在 `Store.Place` 上有效）、`Jump.Exit` 与 `Branch.Kind`（`BranchNormal`/`BranchLoop`/`BranchGuard`，使用 `int` 以兼容 `callback_cache.go` 反射编码）承载前端可见性标记，并在 `FoldVisibleZeros` 末尾清除。
 - RuntimeCall 保存 RuntimeFunction、参数顺序、返回 layout、effect 和轻量 SourcePos。
 
 IR 不导入 AST、`go/token`、`go/types`、packages、frontend 或 catalog。
@@ -157,7 +157,7 @@ IR 不导入 AST、`go/token`、`go/types`、packages、frontend 或 catalog。
 
 CFG 合并批量压缩非循环空块的转发链，并在一批单前驱块合并完成后统一规范化编号；保留循环与 Phi 的原有合并限制。ADCE 将 temporary place 编号为稠密 bitset，和 local allocation 共用 backward liveness 工作队列；只在 live-in 变化时重新调度前驱，迭代复用集合存储。Catalog 按 storage 预建写入者索引，readonly 查询不再重复扫描全部 symbol 或构造 key。
 
-Optimizer 深拷贝每个 callback IR，并执行所选 pipeline。callback 使用不超过 `GOMAXPROCS` 的有界 worker pool 并行优化，结果与错误仍按稳定 job 顺序归并。分析缓存只存在于单次 Optimize 调用，不跨 callback 或并发共享；未声明契约的 pass 按保守策略清空缓存，CopyCoalesce clone 并重映射干涉图，后续只删除指令/CFG 的 pass 可保留该 over-approximation 供 Allocate 复用。若该保守图无法满足 4096 slots，Allocate 会基于当前最终 CFG 重算精确 liveness/interference 后重试；精确图仍超限才返回包含失败 local 的稳定错误。liveness 与 interference graph 使用固定宽度 bitset。LICM/CSE 只把 catalog 按 mode/callback 判定为 readonly 的 semantic memory 作为候选，RuntimeUI 等存在同阶段 setter 的 storage 保持屏障。详情见 [优化器](optimization.md)。
+Optimizer 深拷贝每个 callback IR，并执行所选 pipeline。三档入口统一运行 `VisibleConstants` 与 `FoldVisibleZeros`（对齐 `sonolus.js-compiler@1.8.2` 的可见常量规则，末尾清除前端标记；升级 JS 基线时须重新核对），分配前统一运行 `SpillLateZeros`；后续 pass 不再折出 `-0` 或消去 `Add 0`。callback 使用不超过 `GOMAXPROCS` 的有界 worker pool 并行优化，结果与错误仍按稳定 job 顺序归并。分析缓存只存在于单次 Optimize 调用，不跨 callback 或并发共享；未声明契约的 pass 按保守策略清空缓存，CopyCoalesce clone 并重映射干涉图，后续只删除指令/CFG 的 pass 可保留该 over-approximation 供 Allocate 复用。若该保守图无法满足 4096 slots，Allocate 会基于当前最终 CFG 重算精确 liveness/interference 后重试；精确图仍超限才返回包含失败 local 的稳定错误。liveness 与 interference graph 使用固定宽度 bitset。LICM/CSE 只把 catalog 按 mode/callback 判定为 readonly 的 semantic memory 作为候选，RuntimeUI 等存在同阶段 setter 的 storage 保持屏障。详情见 [优化器](optimization.md)。
 
 Temporary Memory 上限为 4096 slots。allocation 将 virtual local 重写为物理 Temporary Memory layout；backend 拒绝残留 SSA、Phi 或未分配 local。
 

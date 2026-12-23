@@ -5,9 +5,9 @@ The current semantic reference is `sonolus.py@c45300d46ae53f659d71e0108216e39339
 in `py_current_golden.json`, across all three Go tiers and the allocation limit.
 The Go pass organization retains its historical `1040bc0` provenance:
 
-- `MINIMAL_PASSES`: `CoalesceFlow`, unreachable-code elimination, and basic allocation.
-- `FAST_PASSES`: `CoalesceFlow`, unreachable-code elimination, `TryAllocateBasic`, and final flow coalescing. Fast never enters SSA.
-- `STANDARD_PASSES`: based on the pass order in `sonolus/backend/optimize/optimize.py`, including SSA construction/destruction, SCCP, DCE, inlining, associative simplification, switch rewriting, LICM, CSE, copy coalescing, and liveness allocation. Go additionally runs advanced dead-code elimination before copy coalescing: its interference graph includes writes to dead locals, unlike Py's live-set-only copy graph. The existing cleanup after copy coalescing removes newly dead copies.
+- `MINIMAL_PASSES`: `VisibleConstants`, `FoldVisibleZeros`, `FoldConstantControl`, `RemoveUnreachable`, `CoalesceFlow`, `RemoveNoOps`, `RemoveUnreachable`, `SpillLateZeros`, `AllocateBasic`, and `RenumberBlocks`.
+- `FAST_PASSES`: `VisibleConstants`, `FoldVisibleZeros`, `CoalesceFlow`, `RemoveUnreachable`, `SpillLateZeros`, `TryAllocateBasic`, `CoalesceFlow`, and `RenumberBlocks`. Fast never enters SSA.
+- `STANDARD_PASSES`: starts with `VisibleConstants` and `FoldVisibleZeros`, then runs the pipeline based on `sonolus/backend/optimize/optimize.py` (SSA construction/destruction, SCCP, DCE, inlining, associative simplification, switch rewriting, LICM, CSE, copy coalescing), finishing with `SpillLateZeros`, liveness `Allocate`, and `RenumberBlocks`. Go additionally runs advanced dead-code elimination before copy coalescing: its interference graph includes writes to dead locals, unlike Py's live-set-only copy graph. The existing cleanup after copy coalescing removes newly dead copies.
 
 The Go IR represents CFG edges and Phi arguments explicitly, so CFG passes also update predecessor IDs and split critical Phi edges before SSA destruction. Phi copies preserve simultaneous assignment by saving old destination values used by other copies before any destination is overwritten. Mode-specific memory has already been normalized by the frontend catalog; `NormalizeBlocks` therefore normalizes CFG order rather than coercing Python `BlockPlace` values.
 
@@ -63,6 +63,42 @@ across writes. JS sideEffectFreeFuncs alone does not imply referential transpare
 Random and RandomInteger carry EffectRead for the same reason (sonolus.py Op.Random
 is not pure): every call draws again, so they are never shared or hoisted; the
 math/rand intrinsics take this effect from the catalog.
+
+To keep NaN, Inf, and signed-zero behavior consistent across all three tiers,
+`VisibleConstants` and `FoldVisibleZeros` (`visible.go`) run before any
+block-merging pass. They consume frontend marks (`ir.LocalPlace.Variable` on
+`ir.Store.Place`, `ir.Jump.Exit`, and `ir.Branch.Kind` distinguishing
+`BranchLoop` and `BranchGuard`) and follow the internal visibility rules of
+`@sonolus/sonolus.js-compiler@1.8.2` (`37b0eee`) `ir/optimize/propagate` and
+`transform`: helper returns with multiple reachable exits, loop returns
+(including `range-over-func`), exits preceded by effects or surviving
+control flow, short-circuit branches where both sides can execute, and
+constant loop conditions stay opaque, while pure-condition `BranchGuard`
+checks emitted by `guardWith` are transparent. Only single basic scalar (number or bool) helper returns carry `Jump.Exit`.
+Constants in multi-value, struct, or array returns remain visible only when
+bound to a variable before reading; reading a scalar directly from an
+effectful expression (`h(a).x`, `h(a)[0]`, `*h(a)`, or value-method scalar
+results like `Vec2.Dot`) attaches `Jump.Exit` so it can fold `if`/`switch`
+tests but not arithmetic. Preceding side-effect-free writes to outer or local variables (read-only
+calls such as `Random` and `Get` do not count as effects in JS) are skipped
+on demand when dead (read by nothing live, excluding pure-condition
+`BranchGuard` reads, while preserving self-updates inside loops) or when
+inlined away as read-once after constant folding settles (at most one read
+per path before any effect or change to variables used by that variable, at
+least one read reached by no other write, and not a self-dependent variable
+in a loop), and fixed array indexing `arr[i]` resolves to its element slot
+when `i` is a visible or behind-statements constant. Compiler temporaries (such as
+`shortcircuit` and helper result slots) carry behind-statements constants
+into `if`/`switch` tests, whereas user variables, parameters, named return
+targets, composite literal fields/elements, `new(T)`, and `&` address slots do
+not. `FoldVisibleZeros` clears all frontend marks via
+`clearFrontendMarks` before later passes run. Thereafter `evaluateRuntime`
+refuses to fold `-0`, `simplifyAlgebraChanged` does not drop `Add 0`, and
+`SpillLateZeros` materializes any zero discovered by later passes inside
+`Multiply`/`Add` into a temporary before allocation. Both `PropagateLikeJS`
+and `VisibleConstants` enforce potential-based iteration bounds and return
+errors if exceeded. Re-verify these visibility rules whenever upgrading the
+`sonolus.js-compiler` baseline.
 
 Backend SNode peephole rules follow `sonolus.js-compiler` commit `37b0eee`, `src/snode/optimize`. They run bottom-up after IR finalization and preserve evaluation of eliminated dynamic arithmetic arguments with `Execute`.
 
