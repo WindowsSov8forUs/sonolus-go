@@ -36,3 +36,11 @@ func (*FoldClampReversed) UpdateSequential() {
 	Mem.O1 = native.Clamp(2, 3, 1)
 	Mem.O2 = native.Clamp(0, 3, 1)
 }
+
+type ZeroMinus struct {
+	play.Archetype `archetype:"name=ZeroMinus"`
+}
+
+func (*ZeroMinus) UpdateSequential() {
+	Mem.O0 = 1 / (0 - Mem.N0)
+}

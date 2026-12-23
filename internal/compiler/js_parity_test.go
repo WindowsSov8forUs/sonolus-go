@@ -20,6 +20,7 @@ var jsParityCases = []struct {
 	// AaNegZero must not turn the zero that CcDivZero divides by into -0.
 	{"CcDivZero", map[int]float64{4: math.Inf(1)}, allLevels},
 	{"FoldClampReversed", map[int]float64{4: 3, 5: 3, 6: 3}, allLevels},
+	{"ZeroMinus", map[int]float64{4: math.Inf(1)}, allLevels},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

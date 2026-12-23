@@ -151,9 +151,6 @@ func simplifyAlgebraChanged(e ir.Expr) (ir.Expr, bool) {
 	if identityOperation && len(call.Args) == 1 {
 		return call.Args[0], true
 	}
-	if call.Function == resource.RuntimeFunctionSubtract && len(call.Args) == 2 && is(call.Args[0], 0) {
-		return ir.RuntimeCall{Function: resource.RuntimeFunctionNegate, Args: []ir.Expr{call.Args[1]}, Result: call.Result, Pure: true, Pos: call.Pos}, true
-	}
 	return call, changed
 }
 
