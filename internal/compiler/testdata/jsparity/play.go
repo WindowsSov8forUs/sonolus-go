@@ -927,3 +927,21 @@ func (*RecvMixedField) UpdateSequential() {
 	Mem.O3 = pt().List[i].inc()
 	Mem.O4 = pt().None.add(1) + pt().Nils[i].add(2)
 }
+
+type CompoundCall struct {
+	play.Archetype `archetype:"name=CompoundCall"`
+}
+
+func (*CompoundCall) UpdateSequential() {
+	u := Mem.A0
+	setU := func(a float64) float64 { u = a; return 1 }
+	u += setU(Mem.A1)
+	Mem.O0 = u
+	v := sonolus.NewVec2(Mem.A0, 1)
+	setX := func(a float64) float64 { v.X = a; return 1 }
+	v.X -= setX(Mem.A1)
+	Mem.O1 = v.X
+	Mem.S0 = Mem.A0
+	setS := func(a float64) float64 { Mem.S0 = a; return 1 }
+	Mem.S0 += setS(Mem.A1)
+}

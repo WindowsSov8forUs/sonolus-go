@@ -10156,6 +10156,48 @@ func (l *lowerer) stmts(stmts []ast.Stmt) {
 	}
 }
 
+func isLocalLoad(expression ir.Expr) bool {
+	load, ok := expression.(ir.Load)
+	if !ok {
+		return false
+	}
+	switch load.Place.(type) {
+	case ir.LocalPlace, ir.IndexedLocalPlace:
+		return true
+	}
+	return false
+}
+
+// runsUserCode reports whether evaluating expr may run a function written in
+// the engine, which can assign to the variables it captures.
+func (l *lowerer) runsUserCode(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || found {
+			return !found
+		}
+		if l.pkg.TypesInfo.Types[call.Fun].IsType() {
+			return true
+		}
+		if _, builtin := calledObject(l.pkg, call.Fun).(*types.Builtin); builtin {
+			return true
+		}
+		library := false
+		if fn := calledFunc(l.pkg, call); fn != nil {
+			_, library = catalog.LookupObject(fn)
+			if !library {
+				_, library = intrinsic.LookupObject(fn)
+			}
+		}
+		found = !library || slices.ContainsFunc(call.Args, func(argument ast.Expr) bool {
+			return isFunctionType(l.pkg.TypesInfo.TypeOf(argument))
+		})
+		return !found
+	})
+	return found
+}
+
 func (l *lowerer) assign(n *ast.AssignStmt) {
 	if len(n.Lhs) == 1 && len(n.Rhs) == 1 {
 		if _, callableArray := callableArrayType(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Lhs[0]))); callableArray {
@@ -10244,6 +10286,12 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			return
 		}
 		dst := l.ensureAssignable(l.operand(n.Lhs[0]), n.Lhs[0])
+		left := dst
+		if len(dst.slots) == 1 && isLocalLoad(dst.slots[0]) && l.runsUserCode(n.Rhs[0]) {
+			// Like u = u + h(), sonolus.js reads a local before h runs. Entity
+			// memory is read after it, so u += h() keeps that order there.
+			left = l.materialize("compound.left", dst, n.Lhs[0])
+		}
 		rhs := l.materialize("compound.right", l.expr(n.Rhs[0]), n.Rhs[0])
 		if len(dst.slots) != 1 || len(rhs.slots) != 1 {
 			l.errorAt(n, "compound assignment requires scalar values")
@@ -10252,7 +10300,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if (n.Tok == token.QUO_ASSIGN || n.Tok == token.REM_ASSIGN) && !l.requireIntegerDivisor(n, rhs.slots[0], dst.type_, n.Tok) {
 			return
 		}
-		result := ir.Expr(ir.RuntimeCall{Function: op, Args: []ir.Expr{dst.slots[0], rhs.slots[0]}, Result: irTypeOf(dst.type_), Pure: true, Pos: sourcePos(l.pkg, n.Pos())})
+		result := ir.Expr(ir.RuntimeCall{Function: op, Args: []ir.Expr{left.slots[0], rhs.slots[0]}, Result: irTypeOf(dst.type_), Pure: true, Pos: sourcePos(l.pkg, n.Pos())})
 		if n.Tok == token.QUO_ASSIGN {
 			if kind, supported := runtimeBasicKind(dst.type_); !supported {
 				l.errorAt(n, "runtime arithmetic does not support %s", dst.type_)
