@@ -141,7 +141,7 @@ func TestReferenceEngineDataGolden(t *testing.T) {
 	}
 	snapshot := referenceSnapshot{
 		PythonCommit:  "c45300d46ae53f659d71e0108216e39339434463",
-		JSCommit:      "37b0eee5aa16d1e01973d33d625d86f5ef72d268",
+		JSCommit:      "9840015f023fc677db9e6afc0c71e3173b9eb218",
 		Configuration: artifacts.Configuration,
 		ROM:           romBits(artifacts.ROM),
 		Modes:         map[string]any{},
@@ -956,6 +956,9 @@ func BenchmarkCompilerStages(b *testing.B) {
 			}
 			optimized, err := optimizeProject(optimize.NewOptimizer(optimize.LevelStandard), project)
 			if err != nil {
+				b.Fatal(err)
+			}
+			if err := frontend.PlaceConstantTables(optimized); err != nil {
 				b.Fatal(err)
 			}
 			b.Run("backend", func(b *testing.B) {

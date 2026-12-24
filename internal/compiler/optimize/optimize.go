@@ -130,26 +130,30 @@ func NewOptimizer(level Level) *Optimizer {
 	switch level {
 	case LevelMinimal:
 		optimizer.passes = []Pass{
+			VisibleConstants{},
+			FoldVisibleZeros{},
 			FoldConstantControl{},
 			RemoveUnreachable{},
 			CoalesceFlow{},
 			RemoveNoOps{},
 			RemoveUnreachable{},
+			SpillLateZeros{},
 			AllocateBasic{},
 			RenumberBlocks{},
 		}
 	case LevelFast:
-		optimizer.passes = []Pass{CoalesceFlow{}, RemoveUnreachable{}, TryAllocateBasic{}, CoalesceFlow{}, RenumberBlocks{}}
+		optimizer.passes = []Pass{VisibleConstants{}, FoldVisibleZeros{}, CoalesceFlow{}, RemoveUnreachable{}, SpillLateZeros{}, TryAllocateBasic{}, CoalesceFlow{}, RenumberBlocks{}}
 	case LevelStandard:
 		optimizer.passes = []Pass{
+			VisibleConstants{}, FoldVisibleZeros{},
 			CoalesceFlow{}, RemoveUnreachable{}, DeadCodeElimination{}, CoalesceSmallConditionalBlocks{},
 			ToSSA{}, SparseConditionalConstantPropagation{}, RemoveUnreachable{}, DeadCodeElimination{}, CoalesceFlow{},
 			NormalizeBlocks{}, InlineVars{}, DeadCodeElimination{}, InlineVars{}, CoalesceFlow{},
 			SparseConditionalConstantPropagation{}, FlattenAssociativeOps{}, RemoveRedundantArguments{}, DeadCodeElimination{}, CoalesceFlow{},
 			RewriteToSwitch{}, InlineVars{Aggressive: true}, UnflattenAssociativeOps{}, LoopInvariantCodeMotion{}, CommonSubexpressionElimination{}, NormalizeBlocks{},
-			FlattenAssociativeOps{}, InlineVars{}, DeadCodeElimination{}, FlattenAssociativeOps{}, RemoveRedundantArguments{},
+			FlattenAssociativeOps{}, InlineVars{}, DeadCodeElimination{}, FlattenAssociativeOps{}, RemoveRedundantArguments{}, ForwardSingleReads{},
 			FromSSA{}, CoalesceFlow{}, AdvancedDeadCodeElimination{}, CopyCoalesce{}, AdvancedDeadCodeElimination{}, CoalesceFlow{}, InlineVars{}, AdvancedDeadCodeElimination{}, NormalizeSwitch{}, CombineExitBlocks{},
-			Allocate{}, RenumberBlocks{},
+			SpillLateZeros{}, Allocate{}, RenumberBlocks{},
 		}
 	}
 	for index, pass := range optimizer.passes {
@@ -210,6 +214,34 @@ func (o *Optimizer) Optimize(context Context, function *ir.Function) (*ir.Functi
 		}
 	}
 	return result, nil
+}
+
+// clearFrontendMarks removes exit, branch-kind, and Store variable marks so later passes
+// do not maintain them or leave stale local IDs after allocation.
+func clearFrontendMarks(f *ir.Function) {
+	for _, b := range f.Blocks {
+		for i, in := range b.Instructions {
+			if st, ok := in.(ir.Store); ok {
+				if p, ok := st.Place.(ir.LocalPlace); ok && p.Variable {
+					p.Variable = false
+					st.Place = p
+					b.Instructions[i] = st
+				}
+			}
+		}
+		switch t := b.Terminator.(type) {
+		case ir.Jump:
+			if t.Exit != nil {
+				t.Exit = nil
+				b.Terminator = t
+			}
+		case ir.Branch:
+			if t.Kind != ir.BranchNormal {
+				t.Kind = ir.BranchNormal
+				b.Terminator = t
+			}
+		}
+	}
 }
 
 func contextLabel(context Context, function *ir.Function) string {

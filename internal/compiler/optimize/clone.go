@@ -98,9 +98,14 @@ func cloneInstruction(instruction ir.Instruction) ir.Instruction {
 func cloneTerminator(terminator ir.Terminator) ir.Terminator {
 	switch terminator := terminator.(type) {
 	case ir.Jump:
-		return terminator
+		if terminator.Exit == nil {
+			return terminator
+		}
+		exit := *terminator.Exit
+		exit.Places = append([]ir.LocalPlace(nil), exit.Places...)
+		return ir.Jump{Target: terminator.Target, Exit: &exit}
 	case ir.Branch:
-		return ir.Branch{Condition: cloneExpr(terminator.Condition), True: terminator.True, False: terminator.False}
+		return ir.Branch{Condition: cloneExpr(terminator.Condition), True: terminator.True, False: terminator.False, Kind: terminator.Kind}
 	case ir.Switch:
 		return ir.Switch{Value: cloneExpr(terminator.Value), Cases: append([]ir.SwitchCase(nil), terminator.Cases...), Default: terminator.Default}
 	case ir.Return:

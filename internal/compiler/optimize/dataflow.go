@@ -643,7 +643,17 @@ func foldExpr(expr ir.Expr, constants map[int]ir.Const) ir.Expr {
 	return expr
 }
 
+// evaluateRuntime forbids producing -0 after VisibleConstants so later passes
+// cannot alter zero signs or NaN propagation.
 func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
+	value, ok := evaluateRuntimeJS(op, a)
+	if !ok || value == 0 && math.Signbit(value) {
+		return 0, false
+	}
+	return value, true
+}
+
+func evaluateRuntimeJS(op resource.RuntimeFunction, a []float64) (float64, bool) {
 	for _, value := range a {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
 			return 0, false
@@ -707,11 +717,22 @@ func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
 			result = math.Pow(result, value)
 		}
 		return finiteConstant(result)
+	case resource.RuntimeFunctionMod:
+		if len(a) == 0 {
+			return 0, true
+		}
+		result = a[0]
+		for _, value := range a[1:] {
+			result = math.Mod(math.Mod(result, value)+value, value)
+		}
+		return finiteConstant(result)
 	}
 	if len(a) == 1 {
 		switch op {
 		case resource.RuntimeFunctionAbs:
 			result, ok = math.Abs(a[0]), true
+		case resource.RuntimeFunctionSign:
+			result, ok = jsSign(a[0]), true
 		case resource.RuntimeFunctionFloor:
 			result, ok = math.Floor(a[0]), true
 		case resource.RuntimeFunctionCeil:
@@ -758,10 +779,6 @@ func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
 	}
 	if len(a) == 2 {
 		switch op {
-		case resource.RuntimeFunctionMod:
-			if a[1] != 0 {
-				result, ok = a[0]-math.Floor(a[0]/a[1])*a[1], true
-			}
 		case resource.RuntimeFunctionRem:
 			if a[1] != 0 {
 				result, ok = math.Mod(a[0], a[1]), true
@@ -807,21 +824,23 @@ func evaluateRuntime(op resource.RuntimeFunction, a []float64) (float64, bool) {
 	if len(a) == 3 {
 		switch op {
 		case resource.RuntimeFunctionClamp:
-			result, ok = math.Min(math.Max(a[0], a[1]), a[2]), true
+			result, ok = jsClamp(a[0], a[1], a[2]), true
 		case resource.RuntimeFunctionLerp:
-			result, ok = a[0]+(a[1]-a[0])*a[2], true
+			result, ok = jsLerp(a[0], a[1], a[2]), true
 		case resource.RuntimeFunctionLerpClamped:
-			t := math.Max(0, math.Min(1, a[2]))
-			result, ok = a[0]+(a[1]-a[0])*t, true
+			result, ok = jsLerp(a[0], a[1], jsClamp(a[2], 0, 1)), true
+		case resource.RuntimeFunctionUnlerp:
+			result, ok = jsUnlerp(a[0], a[1], a[2]), true
+		case resource.RuntimeFunctionUnlerpClamped:
+			result, ok = jsClamp(jsUnlerp(a[0], a[1], a[2]), 0, 1), true
 		}
 	}
-	if len(a) == 5 && a[1] != a[0] {
+	if len(a) == 5 {
 		switch op {
 		case resource.RuntimeFunctionRemap:
-			result, ok = a[2]+(a[3]-a[2])*(a[4]-a[0])/(a[1]-a[0]), true
+			result, ok = jsLerp(a[2], a[3], jsUnlerp(a[0], a[1], a[4])), true
 		case resource.RuntimeFunctionRemapClamped:
-			t := math.Max(0, math.Min(1, (a[4]-a[0])/(a[1]-a[0])))
-			result, ok = a[2]+(a[3]-a[2])*t, true
+			result, ok = jsLerp(a[2], a[3], jsClamp(jsUnlerp(a[0], a[1], a[4]), 0, 1)), true
 		}
 	}
 	if !ok || math.IsNaN(result) || math.IsInf(result, 0) {
@@ -835,6 +854,23 @@ func finiteConstant(value float64) (float64, bool) {
 		return 0, false
 	}
 	return value, true
+}
+
+func jsClamp(x, lo, hi float64) float64 { return math.Max(lo, math.Min(hi, x)) }
+
+// Explicit float64 conversions prevent FMA fusion on architectures like arm64,
+// keeping both intermediate multiplications rounded like JavaScript.
+func jsLerp(x, y, s float64) float64     { return float64(x*(1-s)) + float64(y*s) }
+func jsUnlerp(lo, hi, x float64) float64 { return (x - lo) / (hi - lo) }
+
+func jsSign(value float64) float64 {
+	switch {
+	case value > 0:
+		return 1
+	case value < 0:
+		return -1
+	}
+	return value
 }
 
 func sonolusRound(value float64) float64 {

@@ -879,7 +879,7 @@ func TestDiagnosticsAreIndependentOfCheckoutPath(t *testing.T) {
 	compile := func(root string) map[int]string {
 		t.Helper()
 		files := map[string]string{
-			"go.mod":  fmt.Sprintf("module example.com/diagnostics\n\ngo 1.26.10\n\nrequire github.com/WindowsSov8forUs/sonolus-go/v2 v2.0.0\nreplace github.com/WindowsSov8forUs/sonolus-go/v2 => %s\n", filepath.ToSlash(moduleRoot)),
+			"go.mod":  fmt.Sprintf("module example.com/diagnostics\n\ngo 1.26.12\n\nrequire github.com/WindowsSov8forUs/sonolus-go/v2 v2.0.0\nreplace github.com/WindowsSov8forUs/sonolus-go/v2 => %s\n", filepath.ToSlash(moduleRoot)),
 			"main.go": "package main\n\nfunc main() {}\n",
 			"play.go": `//go:build play
 
@@ -1423,8 +1423,20 @@ func TestGlobalCallbacksRejectUnknownExportedName(t *testing.T) {
 
 func TestArchetypeStorageCapacityIncludesDataAndContainers(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidcapacity")
-	if err == nil || !strings.Contains(err.Error(), "data storage exceeds capacity 32") || !strings.Contains(err.Error(), "memory storage exceeds capacity 64") {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected storage capacity errors, got nil")
+	}
+	for _, want := range []string{
+		"data storage exceeds capacity 32",
+		"memory storage exceeds capacity 64",
+		"shared storage exceeds capacity 32",
+		"DerivedDataOverflow: inherited data storage exceeds capacity 32",
+		"DerivedMemoryOverflow: inherited memory storage exceeds capacity 64",
+		"DerivedSharedOverflow: inherited shared storage exceeds capacity 32",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in error:\n%v", want, err)
+		}
 	}
 }
 

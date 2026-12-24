@@ -9,7 +9,7 @@ set -euo pipefail
 
 SRC="${1:-../../../../sonolus.js-compiler/src}"   # path to sonolus.js-compiler/src
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="$(cd "$HERE/../../.." && pwd)"
+REPO="$(cd "$HERE/../../../.." && pwd)"
 REF="$REPO/.goldtmp"
 
 rm -rf "$REF"; mkdir -p "$REF/snode"
@@ -30,6 +30,6 @@ find "$REF" -name '*.ts' -print0 | while IFS= read -r -d '' f; do
 done
 sed -i "s#'\.\./\.\./snode/#'./snode/#g" "$REF/assemble.ts"
 
-cp "$HERE/harness.ts" "$REF/harness.ts"
+cp "$HERE/snode_harness.ts" "$REF/harness.ts"
 node "$REF/harness.ts" > "$HERE/snode_golden.json"
 echo "wrote $HERE/snode_golden.json"

@@ -44,7 +44,7 @@ func TestDefaultOptimizerIsStandard(t *testing.T) {
 	if optimizer.level != LevelStandard {
 		t.Fatalf("default level = %d, want Standard", optimizer.level)
 	}
-	if len(optimizer.passes) == 0 || optimizer.passes[0].Name() != "CoalesceFlow" {
+	if len(optimizer.passes) == 0 || optimizer.passes[0].Name() != "VisibleConstants" {
 		t.Fatalf("default pipeline = %#v", optimizer.passes)
 	}
 }

@@ -13,9 +13,16 @@ type FoldConstantControl struct{}
 func (FoldConstantControl) Name() string { return "FoldConstantControl" }
 
 func (FoldConstantControl) Run(_ Context, function *ir.Function) error {
+	return foldConstantControl(function, false)
+}
+
+func foldConstantControl(function *ir.Function, keepLoops bool) error {
 	for _, block := range function.Blocks {
 		switch terminator := block.Terminator.(type) {
 		case ir.Branch:
+			if keepLoops && terminator.Kind == ir.BranchLoop {
+				continue
+			}
 			if terminator.True == terminator.False {
 				if expressionHasEffects(terminator.Condition) {
 					block.Instructions = append(block.Instructions, ir.Eval{Value: ir.RuntimeCall{Function: resource.RuntimeFunctionExecute, Args: []ir.Expr{terminator.Condition}, Pure: true}})
@@ -209,14 +216,25 @@ func remapTerminator(terminator ir.Terminator, ids []int) (ir.Terminator, error)
 	switch terminator := terminator.(type) {
 	case ir.Jump:
 		id, err := target(terminator.Target)
-		return ir.Jump{Target: id}, err
+		var exit *ir.Exit
+		if terminator.Exit != nil {
+			moved := *terminator.Exit
+			moved.Places = append([]ir.LocalPlace(nil), moved.Places...)
+			if moved.From >= 0 && moved.From < len(ids) {
+				moved.From = ids[moved.From]
+			} else {
+				moved.From = -1
+			}
+			exit = &moved
+		}
+		return ir.Jump{Target: id, Exit: exit}, err
 	case ir.Branch:
 		whenTrue, err := target(terminator.True)
 		if err != nil {
 			return nil, err
 		}
 		whenFalse, err := target(terminator.False)
-		return ir.Branch{Condition: terminator.Condition, True: whenTrue, False: whenFalse}, err
+		return ir.Branch{Condition: terminator.Condition, True: whenTrue, False: whenFalse, Kind: terminator.Kind}, err
 	case ir.Switch:
 		defaultTarget, err := target(terminator.Default)
 		if err != nil {

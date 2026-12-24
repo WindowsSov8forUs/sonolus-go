@@ -190,12 +190,35 @@ func (b *Builder) JumpIfOpen(target *Block) error {
 	}
 	return b.Jump(target)
 }
+func (b *Builder) JumpExitIfOpen(target *Block, exit *Exit) error {
+	if err := b.requireCurrent(); err != nil {
+		return err
+	}
+	if b.current.Terminator != nil {
+		return nil
+	}
+	return b.terminate(Jump{Target: b.target(target), Exit: exit})
+}
+
 func (b *Builder) Branch(condition Expr, whenTrue, whenFalse *Block) error {
+	return b.BranchWithKind(condition, whenTrue, whenFalse, BranchNormal)
+}
+
+func (b *Builder) BranchWithKind(condition Expr, whenTrue, whenFalse *Block, kind BranchKind) error {
 	if err := validateExpr(condition, b.function); err != nil {
 		return b.fail("invalid branch condition: %v", err)
 	}
-	return b.terminate(Branch{Condition: condition, True: b.target(whenTrue), False: b.target(whenFalse)})
+	return b.terminate(Branch{Condition: condition, True: b.target(whenTrue), False: b.target(whenFalse), Kind: kind})
 }
+
+// Position returns the current block and its instruction count.
+func (b *Builder) Position() (block, at int) {
+	if b.current == nil {
+		return -1, 0
+	}
+	return b.current.ID, len(b.current.Instructions)
+}
+
 func (b *Builder) Switch(value Expr, cases []SwitchCase, defaultBlock *Block) error {
 	if err := validateExpr(value, b.function); err != nil {
 		return b.fail("invalid switch value: %v", err)

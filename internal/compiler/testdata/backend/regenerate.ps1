@@ -9,8 +9,8 @@ $jsCommit = git -C $JavaScriptRepo rev-parse HEAD
 if ($pythonCommit -ne "c45300d46ae53f659d71e0108216e39339434463") {
     throw "sonolus.py commit is $pythonCommit; expected c45300d46ae53f659d71e0108216e39339434463"
 }
-if ($jsCommit -ne "37b0eee5aa16d1e01973d33d625d86f5ef72d268") {
-    throw "sonolus.js-compiler commit is $jsCommit; expected 37b0eee5aa16d1e01973d33d625d86f5ef72d268"
+if ($jsCommit -ne "9840015f023fc677db9e6afc0c71e3173b9eb218") {
+    throw "sonolus.js-compiler commit is $jsCommit; expected 9840015f023fc677db9e6afc0c71e3173b9eb218"
 }
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot "../../../..")

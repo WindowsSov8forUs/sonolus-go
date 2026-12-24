@@ -39,6 +39,9 @@ func (a *nodeAppender) append(node snode) (int, error) {
 	switch node := node.(type) {
 	case valueNode:
 		value := float64(node)
+		if value == 0 {
+			value = 0 // replace -0 with +0: both share cache key "v:0" and sonolus.js writes -0 as 0
+		}
 		key := "v:" + jsNumberString(value)
 		if index, ok := a.cache[key]; ok {
 			return index, nil

@@ -400,6 +400,30 @@ func TestInlineVarsRetainsOversizedDefinitions(t *testing.T) {
 	}
 }
 
+func TestForwardSingleReadsLimitsDepth(t *testing.T) {
+	input := ir.Load{Place: ir.MemoryPlace{Storage: "LevelMemory", Index: ir.Const{}, Read: true, Write: true}}
+	block, last := &ir.Block{}, ir.Load{}
+	for i := range 3 * inlineExpansionDepth {
+		var value ir.Expr = input
+		if i > 0 {
+			value = ir.RuntimeCall{Function: resource.RuntimeFunctionAdd, Args: []ir.Expr{last, input}, Result: numberType, Pure: true}
+		}
+		last = ir.Load{Place: ir.SSAPlace{ID: i}}
+		block.Instructions = append(block.Instructions, ir.Store{Place: last.Place, Value: value})
+	}
+	block.Terminator = ir.Return{Value: ir.Value{Type: numberType, Slots: []ir.Expr{last}}}
+	function := &ir.Function{Name: "chain", Result: numberType, Blocks: []*ir.Block{block}}
+	if err := (ForwardSingleReads{}).Run(Context{}, function); err != nil {
+		t.Fatal(err)
+	}
+	rewriteFunctionExpressionsChanged(function, func(e ir.Expr) (ir.Expr, bool) {
+		if _, fits := inlineCopySize(e, inlineCopyBudget, inlineExpansionDepth+1); !fits {
+			t.Fatal("expression nests deeper than the limit")
+		}
+		return e, false
+	})
+}
+
 func TestInlineVarsKeepsWorkOutsideLoops(t *testing.T) {
 	builder := ir.NewBuilder("loop-inlining", ir.Type{})
 	entry, loop, exit := builder.NewBlock(), builder.NewBlock(), builder.NewBlock()
