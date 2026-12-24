@@ -1099,16 +1099,44 @@ func (l *lowerer) detachTargets(name string, value lowerValue, targets []ast.Exp
 		if identifier, ok := target.(*ast.Ident); ok {
 			destination, _ = l.lookup(l.pkg.TypesInfo.ObjectOf(identifier))
 		}
-		switch {
-		case value.pointer != nil && value.pointer == destination.pointer:
+		same := func(part lowerValue) bool {
+			return value.pointer != nil && value.pointer == part.pointer || value.aggregatePointer != nil && value.aggregatePointer == part.aggregatePointer ||
+				value.containerVariant != nil && value.containerVariant == part.containerVariant
+		}
+		switch changed := l.changes(destination, same); {
+		case changed && value.pointer != nil:
 			return l.copyPointerValue(name, value, node)
-		case value.aggregatePointer != nil && value.aggregatePointer == destination.aggregatePointer:
+		case changed && value.aggregatePointer != nil:
 			return l.copyAggregatePointerValue(name, value, node)
-		case value.containerVariant != nil && value.containerVariant == destination.containerVariant:
+		case changed && value.containerVariant != nil:
 			return l.copyContainerValue(name, value, node)
 		}
 	}
 	return value
+}
+
+// detachDestination does the same for the pointer a target is written through.
+func (l *lowerer) detachDestination(destination lowerValue, targets []ast.Expr, destinations []lowerValue, node ast.Node) lowerValue {
+	if destination.pointerLoad != nil {
+		load := *destination.pointerLoad
+		load.pointer = l.detachTargets("assignment.target", lowerValue{type_: types.NewPointer(load.pointee), pointer: load.pointer}, targets, destinations, node).pointer
+		destination.pointerLoad = &load
+	}
+	if destination.aggregateLoad != nil {
+		load := *destination.aggregateLoad
+		load.pointer = l.detachTargets("assignment.target", lowerValue{aggregatePointer: load.pointer}, targets, destinations, node).aggregatePointer
+		destination.aggregateLoad = &load
+	}
+	return destination
+}
+
+// changes reports whether an assignment to destination can change a variable for
+// which selected returns true. Through a pointer it can be any.
+func (l *lowerer) changes(destination lowerValue, selected func(lowerValue) bool) bool {
+	if destination.aggregateLoad != nil {
+		return isPointerType(destination.type_) || isContainerType(destination.type_) || l.containsAggregateDescriptor(destination.type_)
+	}
+	return selected(destination) || destination.aggregate != nil && slices.ContainsFunc(destination.aggregate.fields, func(field lowerValue) bool { return l.changes(field, selected) })
 }
 
 func (l *lowerer) loopVariables(statement *ast.ForStmt) []types.Object {

@@ -1601,3 +1601,26 @@ func (*PointerComparisons) UpdateSequential() {
 		Mem.O4 += 2
 	}
 }
+
+type AssignmentOrder struct {
+	play.Archetype `archetype:"name=AssignmentOrder"`
+}
+
+func (*AssignmentOrder) UpdateSequential() {
+	first, second := plainPart{Mem.A0}, plainPart{Mem.A1}
+	part := &first
+	part, part.X = &second, 7
+	Mem.O0, Mem.O1 = first.X, second.X
+	owner := ownership{&first, 1}
+	owner, owner.Part.X = ownership{part, 2}, 8
+	owner, part = ownership{&first, 3}, owner.Part
+	part.X += 1
+	left, right := ownership{&first, 1}, ownership{&second, 2}
+	left, right = right, left
+	left.Part.X += 10
+	Mem.O2, Mem.O3 = first.X, second.X
+	owners := &Pointers.Owners
+	owners[0], owners[1] = ownership{&Pointers.First, 1}, ownership{&Pointers.Second, 2}
+	owners[0], owners[1] = owners[1], owners[0]
+	Mem.O4 = owners[0].Count*100 + left.Count*10 + right.Count
+}

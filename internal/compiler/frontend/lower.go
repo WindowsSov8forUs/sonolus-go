@@ -10749,6 +10749,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				values[i] = l.materialize("assignment.rhs", values[i], rhs)
 				if n.Tok == token.ASSIGN && i > 0 {
 					values[i] = l.detachTargets("assignment.rhs", values[i], n.Lhs[:i], destinations[:i], rhs)
+					if values[i].aggregate != nil && !isPointerType(values[i].type_) {
+						values[i] = l.copyAggregate("assignment.rhs", values[i], rhs)
+					}
 				}
 			}
 		}
@@ -10762,6 +10765,11 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 	if len(values) != len(n.Lhs) {
 		l.errorAt(n, "multiple assignment requires one value per target or one statically typed multi-value result")
 		return
+	}
+	if n.Tok == token.ASSIGN {
+		for i := 1; i < len(n.Lhs); i++ {
+			destinations[i] = l.detachDestination(destinations[i], n.Lhs[:i], destinations[:i], n.Lhs[i])
+		}
 	}
 	for i, object := range newObjects {
 		if object == nil {
