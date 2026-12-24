@@ -13,7 +13,7 @@ import (
 )
 
 // Expected values come from the EnginePlayData that the official
-// @sonolus/sonolus.js@9.7.2 with sonolus.js-compiler@1.8.2 (37b0eee) builds for
+// @sonolus/sonolus.js@9.7.5 with sonolus.js-compiler@1.8.5 (9840015) builds for
 // the same callback, except RangeFuncReturn which checks Go-only range-over-func
 // loop returns. Slots follow levelMemory in testdata/jsparity; output slots 6..10
 // are pre-filled with 999.

@@ -258,7 +258,7 @@ func TestPinnedJavaScriptNativeResults(t *testing.T) {
 	if err := json.Unmarshal(data, &golden); err != nil {
 		t.Fatal(err)
 	}
-	if golden.SchemaVersion != 2 || golden.JavaScriptCommit != "37b0eee5aa16d1e01973d33d625d86f5ef72d268" || len(golden.NativeSourceSHA256) != 64 {
+	if golden.SchemaVersion != 2 || golden.JavaScriptCommit != "9840015f023fc677db9e6afc0c71e3173b9eb218" || len(golden.NativeSourceSHA256) != 64 {
 		t.Fatalf("unexpected JS native golden provenance: schema=%d commit=%q source=%q", golden.SchemaVersion, golden.JavaScriptCommit, golden.NativeSourceSHA256)
 	}
 	for _, item := range golden.Cases {

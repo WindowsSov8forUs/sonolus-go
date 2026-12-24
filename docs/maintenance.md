@@ -6,7 +6,7 @@
 
 - 当前编译器入口为 `internal/compiler`，不得恢复旧 compiler 或 `internal/newcompiler` 链路。
 - Py optimizer 当前基线固定为 `sonolus.py@c45300d46ae53f659d71e0108216e39339434463`（v1.2.5）。历史逐 pass golden 继续标明原始 `1040bc0` 来源。
-- JS Runtime/SNode 基线固定为 `sonolus.js-compiler@37b0eee5aa16d1e01973d33d625d86f5ef72d268`。
+- JS Runtime/SNode 基线固定为 `sonolus.js-compiler@9840015f023fc677db9e6afc0c71e3173b9eb218`（1.8.5）。
 - Catalog 是 callback API、layout、阶段权限、effect 与 lowering recipe 的唯一事实来源。
 - Godori 只负责证明实际四模式引擎可由标准优化级成功编译；产物语义、优化级一致性、Development Level、CLI 和具体功能边界由对应内部测试集负责。
 - `internal/compiler` 集中覆盖 compiler 功能、语义、差分与稳定拒绝；`cmd/sonolus-go` 只测试参数、脚手架、缓存、命名和无 compiler 执行的服务边界。

@@ -135,7 +135,7 @@ Go 在 CopyCoalesce 前额外执行一次 AdvancedDeadCodeElimination，删除�
 - `ir.Jump.Exit`（`Places`、`Loop`、`From`、`At`）：标记单个基本标量 helper `return`、`&&`/`||` 分支出口、直接从产生语句的操作数中提取标量（`h(a).x`、`h(a)[0]`、`*h(a)`、`h(a).Add(v).X` 及 `Vec2.Dot` 等值方法标量结果）的前置语句范围，以及循环体内 `return`（含 `range-over-func`）。
 - `ir.Branch.Kind`（`BranchNormal`、`BranchLoop`、`BranchGuard`）：区分循环头分支（不折叠常量条件）与 `guardWith` 运行时检查分支（无副作用条件时在起点回溯中视为透明）。
 
-可见规则跟随 `@sonolus/sonolus.js-compiler@1.8.2`（`37b0eee`）的 `ir/optimize/propagate` 与 `transform` 内部行为：每条路径赋同一常量、无前置语句的单出口标量 helper 可见；多返回值、结构体或定长数组字段里的常量仅在**先存入变量再读取**（如 `v := h(a)` 后读 `v.x`）时离开 helper 仍可见，而直接写 `h(a).x`、`h(a)[0]`、`*h(a)`、`h(a).Add(v).X`、`h(a).Dot(v)` 时，`h(a)` 留下的语句仍挡在该标量前面，只能用于 `if`/`switch` 判断而不能当算术常量折叠。出口前写入外层或局部变量且右侧无副作用（`Random`、`Get` 等只读调用在 JS 中不算副作用）时，若该写入后续无人再读（或仅被同样无人再读的写入读取；编译器纯条件 `BranchGuard` 检查读取不计，循环内绕回自身的 `z += 1` 保留不删），或在全部常量折完后满足只读一次搬移条件（每条路径最多读一次、读取前无写内存等副作用且该变量用到的其他变量未再改变、至少一处读取仅来自该写入、且非循环内自依赖变量），均视同已消去、不阻断常量可见性。固定数组下标 `arr[i]` 在 `i` 为可见（或前置有语句的）常量时在编译期解析为对应元素槽位。单个标量返回值在多出口 helper（含 `switch`）、循环内 `return`、出口前有副作用或未消除分支/循环、双侧均可能执行的 `&&`/`||`、常量循环条件下不可见（前置有语句但无控制流障碍的常量仅用于 `if`/`switch` 判断）。`FoldVisibleZeros` 在开头步骤结束时调用 `clearFrontendMarks` 清除全部标记，避免后续 pass 维护过期引用或分配压缩 `Locals` 后校验越界。
+可见规则跟随 `@sonolus/sonolus.js-compiler@1.8.5`（`9840015`）的 `ir/optimize/propagate` 与 `transform` 内部行为：每条路径赋同一常量、无前置语句的单出口标量 helper 可见；多返回值、结构体或定长数组字段里的常量仅在**先存入变量再读取**（如 `v := h(a)` 后读 `v.x`）时离开 helper 仍可见，而直接写 `h(a).x`、`h(a)[0]`、`*h(a)`、`h(a).Add(v).X`、`h(a).Dot(v)` 时，`h(a)` 留下的语句仍挡在该标量前面，只能用于 `if`/`switch` 判断而不能当算术常量折叠。出口前写入外层或局部变量且右侧无副作用（`Random`、`Get` 等只读调用在 JS 中不算副作用）时，若该写入后续无人再读（或仅被同样无人再读的写入读取；编译器纯条件 `BranchGuard` 检查读取不计，循环内绕回自身的 `z += 1` 保留不删），或在全部常量折完后满足只读一次搬移条件（每条路径最多读一次、读取前无写内存等副作用且该变量用到的其他变量未再改变、至少一处读取仅来自该写入、且非循环内自依赖变量），均视同已消去、不阻断常量可见性。固定数组下标 `arr[i]` 在 `i` 为可见（或前置有语句的）常量时在编译期解析为对应元素槽位。单个标量返回值在多出口 helper（含 `switch`）、循环内 `return`、出口前有副作用或未消除分支/循环、双侧均可能执行的 `&&`/`||`、常量循环条件下不可见（前置有语句但无控制流障碍的常量仅用于 `if`/`switch` 判断）。`FoldVisibleZeros` 在开头步骤结束时调用 `clearFrontendMarks` 清除全部标记，避免后续 pass 维护过期引用或分配压缩 `Locals` 后校验越界。
 
 开头步骤之后：
 
@@ -143,7 +143,7 @@ Go 在 CopyCoalesce 前额外执行一次 AdvancedDeadCodeElimination，删除�
 - `SpillLateZeros` 在三档分配内存前将后续 pass 新推出的零操作数（`Multiply`/`Add`）落入 `late.zero` 临时槽，避免 backend peephole 提前消掉另一个操作数（保持与 JS 的 `mul_zero`/`add_const_dyn` 行为一致）。
 - `PropagateLikeJS` 与 `VisibleConstants` 均带有基于势函数的收敛上限并在越界时报错，不会静默截断。
 
-这些可见性规则绑定 `sonolus.js-compiler@1.8.2` 的内部行为；**升级 JS 基线时必须重新核对**。SCCP 同样不折叠随机调用或未确认与 Sonolus Runtime 数值行为一致的运算。NaN、Inf 和 Runtime 浮点细节不能按普通 Go 常量语义擅自推断。
+这些可见性规则绑定 `sonolus.js-compiler@1.8.5` 的内部行为；**升级 JS 基线时必须重新核对**。SCCP 同样不折叠随机调用或未确认与 Sonolus Runtime 数值行为一致的运算。NaN、Inf 和 Runtime 浮点细节不能按普通 Go 常量语义擅自推断。
 
 ## Allocation
 
@@ -352,7 +352,7 @@ Py 将 StreamGetPreviousKey 等查询标记为 pure，Go 保留可写 stream 的
 
 ## Backend SNode peephole
 
-IR optimizer 之后，backend 始终执行以 `sonolus.js-compiler@37b0eee` 为基线的 SNode peephole，包括算术单位元、常量组合、Get/Set shifted 互换、SetAdd 等融合和控制流尾值清理。
+IR optimizer 之后，backend 始终执行以 `sonolus.js-compiler@9840015` 为基线的 SNode peephole，包括算术单位元、常量组合、Get/Set shifted 互换、SetAdd 等融合和控制流尾值清理。
 
 被代数消去但可能有副作用的动态参数会用 `Execute` 保留求值，确保严格的左到右副作用顺序。
 

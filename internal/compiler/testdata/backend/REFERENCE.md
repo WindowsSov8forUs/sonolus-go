@@ -4,7 +4,7 @@ The checked-in `reference.golden.json` records the normalized four-mode output
 for `internal/compiler/testdata/reference`.
 
 - sonolus.py: `c45300d46ae53f659d71e0108216e39339434463` (v1.2.5)
-- sonolus.js-compiler: `37b0eee5aa16d1e01973d33d625d86f5ef72d268`
+- sonolus.js-compiler: `9840015f023fc677db9e6afc0c71e3173b9eb218` (1.8.5)
 
 Static EngineData assembly follows the JS builders under
 `src/build/{play,watch,preview,tutorial}`. CFG finalization and non-finite ROM

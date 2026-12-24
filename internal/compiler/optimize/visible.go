@@ -13,7 +13,7 @@ import (
 
 // VisibleConstants repeats JS-visible constant propagation while it removes
 // non-loop branches or switches, mirroring the step loop of sonolus.js-compiler
-// 1.8.2 ir/optimize. Upgrading the JS baseline requires re-checking these rules.
+// 1.8.5 ir/optimize. Upgrading the JS baseline requires re-checking these rules.
 type VisibleConstants struct{}
 
 func (VisibleConstants) Name() string { return "VisibleConstants" }
@@ -259,7 +259,7 @@ func (SpillLateZeros) Run(_ Context, f *ir.Function) error {
 	return nil
 }
 
-// PropagateLikeJS mirrors constant propagation in sonolus.js-compiler 1.8.2
+// PropagateLikeJS mirrors constant propagation in sonolus.js-compiler 1.8.5
 // ir/optimize/propagate. Unassigned locals start as varying because they read
 // as 0 at run time.
 type PropagateLikeJS struct{}

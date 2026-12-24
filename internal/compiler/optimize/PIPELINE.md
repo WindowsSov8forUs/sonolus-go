@@ -74,7 +74,7 @@ To keep NaN, Inf, and signed-zero behavior consistent across all three tiers,
 block-merging pass. They consume frontend marks (`ir.LocalPlace.Variable` on
 `ir.Store.Place`, `ir.Jump.Exit`, and `ir.Branch.Kind` distinguishing
 `BranchLoop` and `BranchGuard`) and follow the internal visibility rules of
-`@sonolus/sonolus.js-compiler@1.8.2` (`37b0eee`) `ir/optimize/propagate` and
+`@sonolus/sonolus.js-compiler@1.8.5` (`9840015`) `ir/optimize/propagate` and
 `transform`: helper returns with multiple reachable exits, loop returns
 (including `range-over-func`), exits preceded by effects or surviving
 control flow, short-circuit branches where both sides can execute, and
@@ -105,7 +105,7 @@ and `VisibleConstants` enforce potential-based iteration bounds and return
 errors if exceeded. Re-verify these visibility rules whenever upgrading the
 `sonolus.js-compiler` baseline.
 
-Backend SNode peephole rules follow `sonolus.js-compiler` commit `37b0eee`, `src/snode/optimize`. They run bottom-up after IR finalization and preserve evaluation of eliminated dynamic arithmetic arguments with `Execute`.
+Backend SNode peephole rules follow `sonolus.js-compiler` commit `9840015`, `src/snode/optimize`. They run bottom-up after IR finalization and preserve evaluation of eliminated dynamic arithmetic arguments with `Execute`.
 
 The pinned Python optimizer golden and regeneration harness live under
 `internal/compiler/testdata/optimize`. The schema v2 neutral JSON CFG fixture is
