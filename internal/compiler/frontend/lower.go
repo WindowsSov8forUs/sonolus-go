@@ -4213,6 +4213,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		if base.type_ == nil || index.type_ == nil {
 			return lowerValue{}
 		}
+		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
+			base = l.loadAggregatePointer(base, pointer, n)
+		}
 		if base.aggregate != nil && base.levelGlobal == nil {
 			arrayType := base.type_
 			if pointer, ok := types.Unalias(arrayType).(*types.Pointer); ok {

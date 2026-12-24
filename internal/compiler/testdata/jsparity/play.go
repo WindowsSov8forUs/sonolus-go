@@ -1021,3 +1021,20 @@ func (*MixedCompound) UpdateSequential() {
 	pt().K += 7
 	Mem.O3 = whole.K
 }
+
+type PointerIndex struct {
+	play.Archetype `archetype:"name=PointerIndex"`
+}
+
+func (*PointerIndex) UpdateSequential() {
+	values := [2]linkedField{{Mem.A0, nil}, {Mem.A1, nil}}
+	pt := func() *[2]linkedField { return &values }
+	i := int(Mem.A1)
+	pt()[i].X -= 2
+	pt()[0].X += pt()[i].X
+	Mem.O0 = values[0].X
+	x := &pt()[i].X
+	*x += 10
+	Mem.O1 = pt()[1].X
+	Mem.O2 = pt()[i].inc()
+}
