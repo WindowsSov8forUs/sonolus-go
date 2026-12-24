@@ -2489,10 +2489,7 @@ func (l *lowerer) addressAggregatePointerLoad(load *aggregatePointerLoadValue, p
 	for index, target := range load.pointer.alternatives {
 		alternatives[index] = l.addressAggregatePointerPath(target, load.path, pointerType, node, true)
 	}
-	return lowerValue{type_: pointerType, aggregatePointer: &finiteVariant[lowerValue]{
-		alternatives: alternatives,
-		tag:          load.pointer.tag,
-	}}
+	return l.addressVariant(alternatives, load.pointer.tag, pointerType, node)
 }
 
 func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregatePointerPathStep, pointerType types.Type, node ast.Node, dereference bool) lowerValue {
@@ -2520,20 +2517,29 @@ func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregate
 			l.errorAt(node, "address of a persistent pointer field is not supported")
 			return zeroValue(pointerType)
 		}
+		if len(value.places) != len(value.slots) || len(value.places) == 0 && !l.isZeroSizeType(value.type_) {
+			l.errorAt(node, "address operand is not representable as a DSL place")
+			return zeroValue(pointerType)
+		}
 		value.type_ = pointerType
 		return l.freezePointerValue(value, node)
 	}
 	step := path[0]
-	if value.aggregate == nil {
-		l.errorAt(node, "dynamic aggregate pointer address path is invalid")
-		return zeroValue(pointerType)
-	}
-	if !step.isDynamic {
-		if step.index < 0 || step.index >= len(value.aggregate.fields) {
-			l.errorAt(node, "dynamic aggregate pointer address path is out of bounds")
+	if step.isDynamic && value.aggregate == nil {
+		element, ok := l.aggregateElement(value, step.dynamic, node)
+		if !ok {
+			l.errorAt(node, "dynamic aggregate pointer address path is invalid")
 			return zeroValue(pointerType)
 		}
-		return l.addressAggregatePointerPath(value.aggregate.fields[step.index], path[1:], pointerType, node, false)
+		return l.addressAggregatePointerPath(element, path[1:], pointerType, node, false)
+	}
+	if !step.isDynamic {
+		child, ok := l.aggregateChild(value, step.index)
+		if !ok {
+			l.errorAt(node, "dynamic aggregate pointer address path is invalid")
+			return zeroValue(pointerType)
+		}
+		return l.addressAggregatePointerPath(child, path[1:], pointerType, node, false)
 	}
 	if len(step.dynamic.slots) != 1 {
 		l.errorAt(node, "dynamic aggregate pointer address array path has no index")
@@ -2543,10 +2549,120 @@ func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregate
 	for index := range value.aggregate.fields {
 		alternatives[index] = l.addressAggregatePointerPath(value.aggregate.fields[index], path[1:], pointerType, node, false)
 	}
-	return lowerValue{type_: pointerType, aggregatePointer: &finiteVariant[lowerValue]{
-		alternatives: alternatives,
-		tag:          step.dynamic,
-	}}
+	return l.addressVariant(alternatives, step.dynamic, pointerType, node)
+}
+
+// addressVariant combines the addresses that tag selects from into one pointer.
+func (l *lowerer) addressVariant(alternatives []lowerValue, tag lowerValue, pointerType types.Type, node ast.Node) lowerValue {
+	// The pointer may be reassigned while this address is still in use.
+	tag = l.materialize("pointer.address.tag", tag, node)
+	descriptors, simple := l.isAggregatePointerType(pointerType), true
+	places := make([][]ir.Place, len(alternatives))
+	for index, alternative := range alternatives {
+		if alternative.pointer != nil || alternative.aggregatePointer != nil || !descriptors && alternative.persistentPointer != nil {
+			simple = false
+		}
+		places[index] = alternative.places
+	}
+	if simple && descriptors {
+		return lowerValue{type_: pointerType, aggregatePointer: &finiteVariant[lowerValue]{alternatives: alternatives, tag: tag}}
+	}
+	if simple {
+		return lowerValue{type_: pointerType, pointer: &pointerValue{finiteVariant: finiteVariant[[]ir.Place]{alternatives: places, tag: tag}}}
+	}
+	// An array index inside a target selects again: resolve both choices here.
+	result := l.newDescriptorCell("pointer.address", pointerType, node)
+	merge, invalid := l.newBlock(), l.newBlock()
+	blocks := make([]*ir.Block, len(alternatives))
+	cases := make([]ir.SwitchCase, len(blocks))
+	for index := range blocks {
+		blocks[index] = l.newBlock()
+		cases[index] = ir.SwitchCase{Value: float64(index), Target: blocks[index].ID}
+	}
+	_ = l.builder.Switch(tag.slots[0], cases, invalid)
+	for index, block := range blocks {
+		l.setCurrent(block)
+		l.storeDescriptor(result, alternatives[index], node)
+		l.jump(merge)
+	}
+	l.setCurrent(invalid)
+	_ = l.builder.MarkUnreachable()
+	l.setCurrent(merge)
+	return result
+}
+
+// aggregateChild selects a struct field or a fixed array element. Loads give
+// every level a descriptor, but parts of a target without pointers, containers
+// or interfaces have none and are cut out of its places.
+func (l *lowerer) aggregateChild(value lowerValue, index int) (lowerValue, bool) {
+	if value.aggregate != nil {
+		if index < 0 || index >= len(value.aggregate.fields) {
+			return lowerValue{}, false
+		}
+		return value.aggregate.fields[index], true
+	}
+	var childType types.Type
+	offset := 0
+	switch underlying := types.Unalias(l.resolveType(value.type_)).Underlying().(type) {
+	case *types.Struct:
+		if index < 0 || index >= underlying.NumFields() {
+			return lowerValue{}, false
+		}
+		for field := range index {
+			offset += l.runtimeTypeOf(underlying.Field(field).Type()).Slots
+		}
+		childType = l.resolveType(underlying.Field(index).Type())
+	case *types.Array:
+		if index < 0 || int64(index) >= underlying.Len() {
+			return lowerValue{}, false
+		}
+		childType = l.resolveType(underlying.Elem())
+		offset = index * l.runtimeTypeOf(childType).Slots
+	default:
+		return lowerValue{}, false
+	}
+	size := l.runtimeTypeOf(childType).Slots
+	if len(value.places) != len(value.slots) || offset+size > len(value.places) {
+		return lowerValue{}, false
+	}
+	child := lowerValue{type_: childType, slots: value.slots[offset : offset+size], places: value.places[offset : offset+size]}
+	if binding, exists := l.entityBinding(childType); exists {
+		child.entity = &entityReferenceValue{binding: binding}
+	}
+	return child, true
+}
+
+// aggregateElement selects a run-time element of a fixed array without
+// descriptors. The load that produced index has checked it.
+func (l *lowerer) aggregateElement(value, index lowerValue, node ast.Node) (lowerValue, bool) {
+	array, ok := types.Unalias(l.resolveType(value.type_)).Underlying().(*types.Array)
+	if !ok || len(index.slots) != 1 || len(value.places) == 0 && !l.isZeroSizeType(value.type_) {
+		return lowerValue{}, false
+	}
+	size := l.runtimeTypeOf(array.Elem()).Slots
+	element := lowerValue{type_: l.resolveType(array.Elem()), slots: make([]ir.Expr, size), places: make([]ir.Place, size)}
+	for offset := range size {
+		place := l.dynamicArrayPlace(value.places[0], index.slots[0], int(array.Len()), size, offset, node)
+		if place == nil {
+			return lowerValue{}, false
+		}
+		element.places[offset], element.slots[offset] = place, ir.Load{Place: place}
+	}
+	if binding, exists := l.entityBinding(element.type_); exists {
+		element.entity = &entityReferenceValue{binding: binding}
+	}
+	return element, true
+}
+
+// isZeroSizeType reports whether t is a struct or array that holds no data.
+// Such a value has no places, but its address and methods are valid.
+func (l *lowerer) isZeroSizeType(t types.Type) bool {
+	t = types.Unalias(l.resolveType(t))
+	switch t.Underlying().(type) {
+	case *types.Struct, *types.Array:
+		return !isContainerType(t) && l.runtimeTypeOf(t).Slots == 0
+	}
+	return false
 }
 
 func (l *lowerer) zeroRuntimeValue(t types.Type) lowerValue {
@@ -3135,7 +3251,8 @@ func (l *lowerer) addressPointerLoad(load *pointerLoad, pointerType types.Type, 
 		type_: pointerType,
 		pointer: &pointerValue{finiteVariant: finiteVariant[[]ir.Place]{
 			alternatives: alternatives,
-			tag:          load.pointer.tag,
+			// The pointer may be reassigned while this address is still in use.
+			tag: l.materialize("pointer.address.tag", load.pointer.tag, node),
 		}},
 	}
 }

@@ -84,6 +84,7 @@ var jsParityCases = []struct {
 	{"IdxWriteConst", map[int]float64{0: 2}, map[int]float64{6: 0}},
 	{"MovedPastLog", map[int]float64{0: 2}, map[int]float64{6: math.NaN()}},
 	{"MovedPastCall", map[int]float64{0: 2}, map[int]float64{6: math.NaN()}},
+	{"PointerFieldAddr", map[int]float64{0: 3}, map[int]float64{6: 5, 7: 9, 8: 7, 9: 6}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

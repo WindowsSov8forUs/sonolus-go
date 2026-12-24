@@ -852,3 +852,41 @@ func (*MovedPastCall) UpdateSequential() {
 	h := func() float64 { z = q * 2; return 0 }
 	Mem.O0 = h()*(Mem.A1/Mem.N0) + native.Set(2000, 14, 1) + z
 }
+
+type plainPart struct{ X float64 }
+
+type noData struct{}
+
+func (*noData) add(x float64) float64 { return x + 1 }
+
+type mixedWhole struct {
+	K    float64
+	Part plainPart
+	List [2]plainPart
+	Next *float64
+	None noData
+	Nils [2]noData
+}
+
+type PointerFieldAddr struct {
+	play.Archetype `archetype:"name=PointerFieldAddr"`
+}
+
+func (*PointerFieldAddr) UpdateSequential() {
+	whole, other := mixedWhole{Part: plainPart{Mem.A0}}, mixedWhole{}
+	pt := func() *mixedWhole { return &whole }
+	x := &pt().Part.X
+	*x += 2
+	Mem.O0 = whole.Part.X
+	current := pt()
+	add := func(x *float64, by float64) { current = &other; *x += by }
+	add(&current.Part.X, 4)
+	Mem.O1 = whole.Part.X
+	key := &pt().K
+	*key = 7
+	Mem.O2 = whole.K
+	i := int(Mem.A1) + 1
+	element := &pt().List[i]
+	element.X = 6
+	Mem.O3 = whole.List[1].X
+}
