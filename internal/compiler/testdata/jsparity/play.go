@@ -1417,3 +1417,61 @@ func (*AssertionFails) UpdateSequential() {
 		Mem.O3 += 1
 	}
 }
+
+func (part *plainPart) leave() *plainPart {
+	Pointers.Current = &Pointers.Second
+	part.X += 1
+	return part
+}
+
+func currentPart() (*plainPart, float64) { return Pointers.Current, 1 }
+
+type LevelPointerCopies struct {
+	play.Archetype `archetype:"name=LevelPointerCopies"`
+}
+
+// Level memory points elsewhere before each value read from it is used.
+func (*LevelPointerCopies) UpdateSequential() {
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	Pointers.Current = &Pointers.First
+	Pointers.Current.leave().X += 1
+	Pointers.Current = &Pointers.First
+	part, step := currentPart()
+	Pointers.Current = &Pointers.Second
+	part.X += step
+	Pointers.Current = &Pointers.First
+	leave := func(parts ...*plainPart) {
+		Pointers.Current = &Pointers.Second
+		parts[0].X += 1
+	}
+	leave(Pointers.Current)
+	Pointers.Current = &Pointers.First
+	func() {
+		defer func(part *plainPart) { part.X += 1 }(Pointers.Current)
+		Pointers.Current = &Pointers.Second
+	}()
+	Mem.O0 = Pointers.First.X
+	Pointers.Current, Pointers.Other = &Pointers.First, &Pointers.Second
+	Pointers.Current, Pointers.Other = Pointers.Other, Pointers.Current
+	Pointers.Current.X += 1
+	Pointers.Other.X += 3
+	Mem.O1, Mem.O2 = Pointers.First.X, Pointers.Second.X
+
+	Pointers.Head.X, Pointers.Tail.X = Mem.A0, Mem.A1
+	Pointers.Link = &Pointers.Head
+	link := Pointers.Link
+	var later *linkedField
+	if Mem.A0 < Mem.A1 {
+		later = Pointers.Link
+	}
+	Pointers.Link = &Pointers.Tail
+	link.X += 1
+	later.X += 1
+	Pointers.Counter = &Pointers.Head
+	switch counter := Pointers.Counter.(type) {
+	case *linkedField:
+		Pointers.Counter = &Pointers.Tail
+		counter.X += 1
+	}
+	Mem.O3, Mem.O4 = Pointers.Head.X, Pointers.Tail.X
+}

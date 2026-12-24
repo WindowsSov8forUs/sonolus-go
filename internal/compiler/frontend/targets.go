@@ -852,6 +852,7 @@ func (l *lowerer) adoptPersistentPointer(variant *finiteVariant[lowerValue], val
 		return value.persistentPointer.handle.slots, func(indexes []ir.Expr) lowerValue {
 			pointer := *value.persistentPointer
 			pointer.handle.slots, pointer.handle.places = indexes, loadedPlaces(indexes)
+			pointer.owned = false
 			value.persistentPointer = &pointer
 			return value
 		}

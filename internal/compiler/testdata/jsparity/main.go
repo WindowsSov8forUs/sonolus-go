@@ -28,6 +28,7 @@ type pointerMemory struct {
 	Head    linkedField  // slots 15, 16
 	Tail    linkedField  // slots 17, 18
 	Link    *linkedField // slot 19
+	Counter counter      // slots 20, 21
 }
 
 var Pointers = pointerMemory{}

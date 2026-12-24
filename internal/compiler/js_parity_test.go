@@ -109,6 +109,7 @@ var jsParityCases = []struct {
 	{"LevelPointerFields", map[int]float64{0: 3, 1: 7}, map[int]float64{6: 4, 7: 6, 8: 8}},
 	{"LoopEnds", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 5, 9: 6}},
 	{"AssertionFails", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 6, 9: 2}},
+	{"LevelPointerCopies", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 11, 8: 6, 9: 6, 10: 5}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
@@ -142,7 +143,7 @@ func TestJSParity(t *testing.T) {
 	for _, test := range jsParityCases {
 		for _, level := range allLevels {
 			t.Run(test.archetype+"/"+level.String(), func(t *testing.T) {
-				mem := make([]float64, 20)
+				mem := make([]float64, 22)
 				for slot := 6; slot <= 10; slot++ {
 					mem[slot] = 999
 				}

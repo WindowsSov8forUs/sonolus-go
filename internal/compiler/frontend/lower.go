@@ -497,6 +497,8 @@ type persistentPointerValue struct {
 	target  *LevelGlobalFieldDeclaration
 	read    bool
 	write   bool
+	// owned marks a handle in a cell nothing writes again: variables may share it.
+	owned bool
 }
 
 func levelGlobalDeclarationHasDescriptors(declaration *LevelGlobalFieldDeclaration) bool {
@@ -524,7 +526,10 @@ func (l *lowerer) finitePersistentPointer(value lowerValue, node ast.Node) lower
 	if persistent == nil || persistent.target == nil || len(persistent.handle.slots) != 1 {
 		return value
 	}
-	handle := l.materialize("persistent.pointer.snapshot", scalarValue(persistent.handle.slots[0], types.Typ[types.Int]), node)
+	handle := persistent.handle
+	if !persistent.owned {
+		handle = l.materialize("persistent.pointer.snapshot", scalarValue(handle.slots[0], types.Typ[types.Int]), node)
+	}
 	base := l.pure(resource.RuntimeFunctionSubtract, node, handle.slots[0], ir.Const{Value: 1})
 	places := make([]ir.Place, persistent.target.Size)
 	for offset := range places {
@@ -675,6 +680,58 @@ func (l *lowerer) copyPersistentPointer(name string, source lowerValue, node ast
 	}}
 }
 
+// isFixed reports whether an expression reads nothing.
+func isFixed(expression ir.Expr) bool {
+	switch expression := expression.(type) {
+	case ir.Const:
+		return true
+	case ir.RuntimeCall:
+		return expression.Pure && !slices.ContainsFunc(expression.Args, func(argument ir.Expr) bool { return !isFixed(argument) })
+	}
+	return false
+}
+
+// ownHandles gives a value read from memory its own copy of the handles that say
+// what it points to, so that writing that memory does not move the value.
+func (l *lowerer) ownHandles(value lowerValue, node ast.Node) lowerValue {
+	if pointer := value.persistentPointer; pointer != nil && !pointer.owned && len(pointer.handle.slots) == 1 {
+		if isFixed(pointer.handle.slots[0]) {
+			return value
+		}
+		value = l.copyPersistentPointer("pointer", value, node)
+		value.persistentPointer.owned = true
+		return value
+	}
+	if value.interface_ == nil || !value.interface_.persistent || isLocalLoad(value.interface_.rawTag.slots[0]) {
+		return value
+	}
+	variant := *value.interface_
+	variant.rawTag = l.materialize("interface.tag", variant.rawTag, node)
+	variant.tag = scalarValue(l.pure(resource.RuntimeFunctionSubtract, node, variant.rawTag.slots[0], ir.Const{Value: 1}), types.Typ[types.Int])
+	variant.alternatives = slices.Clone(variant.alternatives)
+	var handle lowerValue
+	for index, payload := range variant.alternatives {
+		pointer := payload.persistentPointer
+		if handle.slots == nil {
+			handle = lowerValue{type_: types.Typ[types.Int], slots: payload.slots, places: payload.places}
+			if pointer != nil {
+				handle = pointer.handle
+			}
+			handle = l.materialize("interface.handle", handle, node)
+		}
+		if pointer != nil {
+			copied := *pointer
+			copied.handle, copied.owned = handle, true
+			payload.persistentPointer = &copied
+		} else {
+			payload.slots, payload.places = handle.slots, handle.places
+		}
+		variant.alternatives[index] = payload
+	}
+	value.interface_ = &variant
+	return value
+}
+
 func (l *lowerer) loadPersistentPointer(value lowerValue, pointer *types.Pointer, node ast.Node) lowerValue {
 	return l.loadPersistentPointerIf(nil, value, pointer, node)
 }
@@ -687,7 +744,10 @@ func (l *lowerer) loadPersistentPointerIf(selected ir.Expr, value lowerValue, po
 		l.errorAt(node, "persistent pointer has no target layout")
 		return zeroValue(pointer.Elem())
 	}
-	handle := l.materialize("persistent.pointer.handle", scalarValue(persistent.handle.slots[0], types.Typ[types.Int]), node)
+	handle := persistent.handle
+	if !persistent.owned {
+		handle = l.materialize("persistent.pointer.handle", scalarValue(handle.slots[0], types.Typ[types.Int]), node)
+	}
 	valid := l.pure(resource.RuntimeFunctionNotEqual, node, handle.slots[0], ir.Const{})
 	if selected != nil {
 		valid = l.pure(resource.RuntimeFunctionOr, node, l.pure(resource.RuntimeFunctionNot, node, selected), valid)
@@ -3733,7 +3793,7 @@ func foldBinaryConstants(op token.Token, left, right float64, resultType types.T
 func (l *lowerer) expr(expr ast.Expr) lowerValue {
 	expr = ast.Unparen(expr)
 	start := l.here()
-	value := l.operand(expr)
+	value := l.ownHandles(l.operand(expr), expr)
 	switch expr.(type) {
 	case *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
 		return l.behind(value, start, expr)
@@ -5677,7 +5737,7 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lowerValue {
 	signature, _ := fn.Type().(*types.Signature)
 	lowerReceiver := l.expr
-	if signature != nil && signature.Recv() != nil && isPointerType(signature.Recv().Type()) {
+	if signature != nil && signature.Recv() != nil && isPointerType(signature.Recv().Type()) && !isPointerType(l.resolveType(l.pkg.TypesInfo.TypeOf(selector.X))) {
 		lowerReceiver = l.operand
 	}
 	receiver := lowerReceiver(selector.X)
@@ -10486,7 +10546,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if id, ok := lhs.(*ast.Ident); ok && n.Tok == token.DEFINE {
 			obj := l.pkg.TypesInfo.Defs[id]
 			if obj == nil {
-				destinations[i] = l.expr(id)
+				destinations[i] = l.operand(id)
 				continue
 			}
 			newObjects[i] = obj
