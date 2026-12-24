@@ -1495,3 +1495,27 @@ func (*SelfPointer) UpdateSequential() {
 	}
 	Mem.O0, Mem.O1, Mem.O2 = sum, first.X, last.X
 }
+
+type gauge interface{ read() float64 }
+
+type reading struct{ X, Y float64 }
+
+func (v reading) read() float64 { return v.X + v.Y }
+
+func raised(v reading) float64 { v.X += 1; return v.X }
+
+type LoopStorage struct {
+	play.Archetype `archetype:"name=LoopStorage"`
+}
+
+func (*LoopStorage) UpdateSequential() {
+	var value gauge
+	sum := 0.0
+	for i := range 4 {
+		sum += raised(reading{float64(i), 0})
+		if i == 1 {
+			value = reading{Mem.A0, Mem.A1}
+		}
+	}
+	Mem.O0, Mem.O1 = value.read(), sum
+}

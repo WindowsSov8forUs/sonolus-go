@@ -111,6 +111,7 @@ var jsParityCases = []struct {
 	{"AssertionFails", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 6, 9: 2}},
 	{"LevelPointerCopies", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 11, 8: 6, 9: 6, 10: 5}},
 	{"SelfPointer", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 4, 8: 6}},
+	{"LoopStorage", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 10}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

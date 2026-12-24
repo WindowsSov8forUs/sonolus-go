@@ -134,10 +134,14 @@ func (l *lowerer) own(history *targetHistory, build func() lowerValue) lowerValu
 	if history == nil {
 		return build()
 	}
-	previous := l.payloadBirth
+	previous, pool := l.payloadBirth, l.localPool
 	l.payloadBirth = history.birth
+	if l.outlives(history) {
+		// A call earlier in the loop writes the locals it has given back again.
+		l.localPool = nil
+	}
 	value := build()
-	l.payloadBirth = previous
+	l.payloadBirth, l.localPool = previous, pool
 	ids := map[int]bool{}
 	collectValueLocals(value, ids)
 	if l.ownedLocals == nil {
