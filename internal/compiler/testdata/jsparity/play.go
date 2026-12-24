@@ -890,3 +890,40 @@ func (*PointerFieldAddr) UpdateSequential() {
 	element.X = 6
 	Mem.O3 = whole.List[1].X
 }
+
+type recvOuter struct{ V plainPart }
+
+func (v *plainPart) inc() float64 { v.X += 1; return v.X }
+
+func (v *plainPart) twice() float64 { return v.X * 2 }
+
+type RecvPointerField struct {
+	play.Archetype `archetype:"name=RecvPointerField"`
+}
+
+func (*RecvPointerField) UpdateSequential() {
+	o := recvOuter{V: plainPart{Mem.A0}}
+	pt := func() *recvOuter { return &o }
+	Mem.O0 = pt().V.inc()
+	f := pt().V.inc
+	Mem.O1 = f()
+	Mem.O2 = o.V.X
+}
+
+type RecvMixedField struct {
+	play.Archetype `archetype:"name=RecvMixedField"`
+}
+
+func (*RecvMixedField) UpdateSequential() {
+	whole := mixedWhole{Part: plainPart{Mem.A0}}
+	pt := func() *mixedWhole { return &whole }
+	Mem.O0 = pt().Part.twice()
+	Mem.O1 = pt().Part.inc()
+	f := pt().Part.inc
+	f()
+	Mem.O2 = whole.Part.X
+	i := int(Mem.A1) + 1
+	whole.List[1].X = 7
+	Mem.O3 = pt().List[i].inc()
+	Mem.O4 = pt().None.add(1) + pt().Nils[i].add(2)
+}

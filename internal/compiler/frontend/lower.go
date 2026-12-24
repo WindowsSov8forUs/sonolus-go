@@ -5553,6 +5553,12 @@ func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lower
 				}}
 				return receiver
 			}
+			if receiver.pointerLoad != nil {
+				return l.addressPointerLoad(receiver.pointerLoad, pointer, selector.X)
+			}
+			if receiver.aggregateLoad != nil {
+				return l.addressAggregatePointerLoad(receiver.aggregateLoad, pointer, selector.X)
+			}
 			receiver = l.materializeAddressableVar("call.receiver", receiver, selector.X)
 			receiver.type_ = pointer
 		}
