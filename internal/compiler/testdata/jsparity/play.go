@@ -1742,3 +1742,38 @@ func (*PointerReads) UpdateSequential() {
 	whole.Link.X += 2
 	Mem.O0, Mem.O1 = Pointers.Head.X, Pointers.Tail.X
 }
+
+func shiftLinks(index int, links ...*linkedField) float64 {
+	for i, link := range links {
+		link.X += float64(i + 1)
+	}
+	links[index].X += 2
+	links[index] = links[0]
+	links[index].X += 10
+	return replaced(index, links...) + links[1].X - links[0].X
+}
+
+func replaced(index int, links ...*linkedField) float64 {
+	links[index], links[0] = links[0], links[index]
+	links[0] = links[1]
+	return links[0].inc()
+}
+
+func advance(parts ...*plainPart) {
+	for _, part := range parts {
+		part.X += 1
+	}
+}
+
+type VariadicPointers struct {
+	play.Archetype `archetype:"name=VariadicPointers"`
+}
+
+func (*VariadicPointers) UpdateSequential() {
+	first, second := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	part := plainPart{1}
+	Mem.O2 = shiftLinks(int(Mem.A1), &first, &second)
+	advance(&part, &part)
+	Mem.O0, Mem.O1 = first.X, second.X
+	Mem.O3 = replaced(int(Mem.A1), &first, &second) + part.X - 3
+}

@@ -1188,6 +1188,8 @@ type variadicValue struct {
 	element   types.Type
 	elements  []lowerValue
 	callables []*staticCallable
+	// array holds the elements when the parameter is written or selects pointers.
+	array *lowerValue
 }
 
 type staticCallable struct {
@@ -1627,6 +1629,10 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 						frame.addressedValues[object] = true
 					}
 				}
+			}
+		case *ast.CallExpr:
+			if node.Ellipsis.IsValid() {
+				markMutable(node.Args[len(node.Args)-1])
 			}
 		case *ast.Ident:
 			if object, ok := frame.pkg.TypesInfo.Uses[node].(*types.Var); ok {
@@ -3353,6 +3359,42 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	l.bind(obj, local)
 }
 
+// bindVariadic binds a variadic parameter. "f(values...)" shares the elements of
+// values with the caller.
+func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, args []callArgument, node ast.Node) {
+	if len(args) == 1 && args[0].value.variadic != nil {
+		l.bind(object, args[0].value)
+		return
+	}
+	slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
+	element := l.resolveType(slice.Elem())
+	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args))}
+	for index, arg := range args {
+		variadic.elements[index], variadic.callables[index] = arg.value, arg.callable
+	}
+	l.bind(object, lowerValue{type_: parameterType, variadic: variadic})
+	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
+	if len(args) == 0 || isFunctionType(element) || isContainerType(element) || l.containsEntityView(element) || !descriptor && !l.frames[len(l.frames)-1].mutableValues[object] {
+		return
+	}
+	array := l.newDescriptorCell(object.Name(), types.NewArray(element, int64(len(args))), node)
+	if array.aggregate == nil {
+		array = markVariable(array)
+	}
+	for index, arg := range args {
+		part := lowerValue{type_: element}
+		if array.aggregate != nil {
+			part = array.aggregate.fields[index]
+		} else {
+			size := len(array.slots) / len(args)
+			part.slots, part.places = array.slots[index*size:(index+1)*size], array.places[index*size:(index+1)*size]
+		}
+		l.storeDescriptor(part, arg.value, node)
+		variadic.elements[index] = part
+	}
+	variadic.array = &array
+}
+
 func isFunctionType(t types.Type) bool {
 	if t == nil {
 		return false
@@ -4348,6 +4390,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		base, index := l.base(n.X), l.expr(n.Index)
 		if base.type_ == nil || index.type_ == nil {
 			return lowerValue{}
+		}
+		if base.variadic != nil && base.variadic.array != nil {
+			base = *base.variadic.array
 		}
 		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
 			base = l.loadAggregatePointer(base, pointer, n)
@@ -5444,6 +5489,10 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 			value := l.expr(argument)
 			if value.variadic == nil {
 				l.errorAt(argument, "ellipsis expansion requires a variadic helper parameter")
+				continue
+			}
+			if value.variadic.array != nil {
+				args = append(args, callArgument{value: value})
 				continue
 			}
 			for index, element := range value.variadic.elements {
@@ -9330,17 +9379,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 			if sig.Variadic() && fieldIndex == len(literal.Type.Params.List)-1 {
 				obj, _ := l.pkg.TypesInfo.Defs[name].(*types.Var)
 				parameterType := l.resolveType(obj.Type())
-				slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
-				elements := make([]lowerValue, len(args)-arg)
-				callables := make([]*staticCallable, len(elements))
-				for i := range elements {
-					if args[arg+i].callable != nil {
-						callables[i] = args[arg+i].callable
-					} else {
-						elements[i] = args[arg+i].value
-					}
-				}
-				l.bind(obj, lowerValue{type_: parameterType, variadic: &variadicValue{element: slice.Elem(), elements: elements, callables: callables}})
+				l.bindVariadic(obj, parameterType, args[arg:], call)
 				arg = len(args)
 				parameterIndex++
 				continue
@@ -9737,17 +9776,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		parameter := sourceSig.Params().At(i)
 		if sourceSig.Variadic() && i == sourceSig.Params().Len()-1 {
 			parameterType := l.resolveType(parameter.Type())
-			slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
-			elements := make([]lowerValue, len(args)-arg)
-			callables := make([]*staticCallable, len(elements))
-			for j := range elements {
-				if args[arg+j].callable != nil {
-					callables[j] = args[arg+j].callable
-				} else {
-					elements[j] = args[arg+j].value
-				}
-			}
-			l.bind(parameter, lowerValue{type_: parameterType, variadic: &variadicValue{element: slice.Elem(), elements: elements, callables: callables}})
+			l.bindVariadic(parameter, parameterType, args[arg:], n)
 			arg = len(args)
 			continue
 		}
@@ -11233,6 +11262,12 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		l.integerRangeStmt(n, collection, label)
 		return
 	}
+	// The loop sees what its body writes to an array it ranges over by pointer and
+	// to a variadic parameter, which is a slice.
+	live := pointerArray != nil
+	if collection.variadic != nil && collection.variadic.array != nil {
+		collection, live = *collection.variadic.array, true
+	}
 	array, ok := types.Unalias(collection.type_).Underlying().(*types.Array)
 	if pointerArray != nil {
 		array, ok = pointerArray, true
@@ -11247,9 +11282,9 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	if ok {
 		if collection.callableArray != nil && !blankExpr(n.Value) {
 			collection = l.copyCallableArray("range.callable", collection, n.X)
-		} else if collection.aggregate != nil && pointerArray == nil && !blankExpr(n.Value) {
+		} else if collection.aggregate != nil && !live && !blankExpr(n.Value) {
 			collection = l.copyAggregate("range.aggregate", collection, n.X)
-		} else if pointerArray == nil && !blankExpr(n.Value) {
+		} else if !live && !blankExpr(n.Value) {
 			snapshot := l.alloc("range.array", collection.type_)
 			l.store(snapshot, collection, n.X)
 			collection = snapshot

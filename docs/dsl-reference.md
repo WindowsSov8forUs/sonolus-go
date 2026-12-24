@@ -375,7 +375,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 
 `VarArray.SortFunc` 按静态 capacity 选择算法：不超过 16 时使用插入排序，更大时使用原地稳定归并。归并通过二分切分和区间旋转完成，最坏比较次数为 O(n log n)、元素移动为 O(n log² n)，辅助索引栈为 O(log capacity)，不分配完整元素副本数组。比较器应给出严格弱序；等价元素保留原顺序，比较调用次数与调用顺序不作为 API 契约。
 
-静态 variadic 参数只允许 `len/cap`、索引、`range` 和向另一个 variadic helper 静态转发。
+静态 variadic 参数只允许 `len/cap`、索引、`range` 和向另一个 variadic helper 静态转发。元素可以读写，指针和接口元素可以改指别处；`f(values...)` 与 Go 一样和调用方共用这些元素。
 
 明确拒绝：
 
