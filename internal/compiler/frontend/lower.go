@@ -676,13 +676,23 @@ func (l *lowerer) copyPersistentPointer(name string, source lowerValue, node ast
 }
 
 func (l *lowerer) loadPersistentPointer(value lowerValue, pointer *types.Pointer, node ast.Node) lowerValue {
+	return l.loadPersistentPointerIf(nil, value, pointer, node)
+}
+
+// loadPersistentPointerIf is loadPersistentPointer for one of several targets:
+// the handle of a target that is not selected may not be set yet.
+func (l *lowerer) loadPersistentPointerIf(selected ir.Expr, value lowerValue, pointer *types.Pointer, node ast.Node) lowerValue {
 	persistent := value.persistentPointer
 	if persistent == nil || len(persistent.handle.slots) != 1 || persistent.target == nil {
 		l.errorAt(node, "persistent pointer has no target layout")
 		return zeroValue(pointer.Elem())
 	}
 	handle := l.materialize("persistent.pointer.handle", scalarValue(persistent.handle.slots[0], types.Typ[types.Int]), node)
-	l.guardWith(node, l.pure(resource.RuntimeFunctionNotEqual, node, handle.slots[0], ir.Const{}), "nil pointer dereference", true)
+	valid := l.pure(resource.RuntimeFunctionNotEqual, node, handle.slots[0], ir.Const{})
+	if selected != nil {
+		valid = l.pure(resource.RuntimeFunctionOr, node, l.pure(resource.RuntimeFunctionNot, node, selected), valid)
+	}
+	l.guardWith(node, valid, "nil pointer dereference", true)
 	base := l.pure(resource.RuntimeFunctionSubtract, node, handle.slots[0], ir.Const{Value: 1})
 	return l.lowerLevelGlobalValue(node, persistent.target, persistent.storage, base, persistent.read, persistent.write)
 }
@@ -2506,16 +2516,20 @@ func (l *lowerer) addressAggregatePointerLoad(load *aggregatePointerLoadValue, p
 	}
 	alternatives := make([]lowerValue, len(load.pointer.targets(l, node)))
 	for index, target := range load.pointer.alternatives {
-		alternatives[index] = l.addressAggregatePointerPath(target, load.path, pointerType, node, true)
+		if pointer, ok := types.Unalias(target.type_).(*types.Pointer); ok && target.persistentPointer != nil {
+			selected := l.pure(resource.RuntimeFunctionEqual, node, load.pointer.tag.slots[0], ir.Const{Value: float64(index)})
+			target = l.attachLevelGlobalAggregate(l.loadPersistentPointerIf(selected, target, pointer, node), node)
+		}
+		alternatives[index] = l.addressAggregatePointerPath(target, load.path, pointerType, node)
 	}
 	return l.addressVariant(alternatives, load.pointer.tag, pointerType, node)
 }
 
-func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregatePointerPathStep, pointerType types.Type, node ast.Node, dereference bool) lowerValue {
+func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregatePointerPathStep, pointerType types.Type, node ast.Node) lowerValue {
 	if value.nilPointer {
 		return lowerValue{type_: pointerType, nilPointer: true}
 	}
-	if value.persistentPointer != nil && (dereference || len(path) != 0) {
+	if value.persistentPointer != nil && len(path) != 0 {
 		pointer, ok := types.Unalias(value.type_).(*types.Pointer)
 		if !ok {
 			l.errorAt(node, "persistent aggregate pointer target has invalid type")
@@ -2553,7 +2567,7 @@ func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregate
 			l.errorAt(node, "dynamic aggregate pointer address path is invalid")
 			return zeroValue(pointerType)
 		}
-		return l.addressAggregatePointerPath(element, path[1:], pointerType, node, false)
+		return l.addressAggregatePointerPath(element, path[1:], pointerType, node)
 	}
 	if !step.isDynamic {
 		child, ok := l.aggregateChild(value, step.index)
@@ -2561,7 +2575,7 @@ func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregate
 			l.errorAt(node, "dynamic aggregate pointer address path is invalid")
 			return zeroValue(pointerType)
 		}
-		return l.addressAggregatePointerPath(child, path[1:], pointerType, node, false)
+		return l.addressAggregatePointerPath(child, path[1:], pointerType, node)
 	}
 	if len(step.dynamic.slots) != 1 {
 		l.errorAt(node, "dynamic aggregate pointer address array path has no index")
@@ -2569,7 +2583,7 @@ func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregate
 	}
 	alternatives := make([]lowerValue, len(value.aggregate.fields))
 	for index := range value.aggregate.fields {
-		alternatives[index] = l.addressAggregatePointerPath(value.aggregate.fields[index], path[1:], pointerType, node, false)
+		alternatives[index] = l.addressAggregatePointerPath(value.aggregate.fields[index], path[1:], pointerType, node)
 	}
 	return l.addressVariant(alternatives, step.dynamic, pointerType, node)
 }

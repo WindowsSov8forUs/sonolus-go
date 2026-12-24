@@ -1308,3 +1308,28 @@ func (*EmptyAddress) UpdateSequential() {
 	var adder interface{ add(float64) float64 } = &none
 	Mem.O3 = adder.add(Mem.A0)
 }
+
+type LevelPointerFields struct {
+	play.Archetype `archetype:"name=LevelPointerFields"`
+}
+
+// Only the target a pointer refers to has to be set.
+func (*LevelPointerFields) UpdateSequential() {
+	Pointers.Head.X, Pointers.Tail.X = Mem.A0, Mem.A1
+	link := &Pointers.Head
+	if Mem.A0 > Mem.A1 {
+		link = Pointers.Link
+	}
+	value := &link.X
+	*value += 1
+	Mem.O0 = Pointers.Head.X
+	Pointers.Link = &Pointers.Tail
+	for i := range 3 {
+		value := &link.X
+		*value += 1
+		if i == 1 {
+			link = Pointers.Link
+		}
+	}
+	Mem.O1, Mem.O2 = Pointers.Head.X, Pointers.Tail.X
+}
