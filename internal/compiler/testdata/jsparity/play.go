@@ -1777,3 +1777,57 @@ func (*VariadicPointers) UpdateSequential() {
 	Mem.O0, Mem.O1 = first.X, second.X
 	Mem.O3 = replaced(int(Mem.A1), &first, &second) + part.X - 3
 }
+
+type LoopVariables struct {
+	play.Archetype `archetype:"name=LoopVariables"`
+}
+
+func (*LoopVariables) UpdateSequential() {
+	first := plainPart{Mem.A0}
+	last := &first
+	for i := range 3 {
+		current := plainPart{Mem.A1 + float64(i)}
+		last = &current
+	}
+	Mem.O0 = last.X
+	best, found := &first, false
+	for i := 0; i < 3 && !found; i++ {
+		current := plainPart{Mem.A1 + float64(i)}
+		if current.X > best.X {
+			best, found = &current, true
+			current.X += 1
+		}
+	}
+	Mem.O2 = best.X
+	best = &first
+	for i := 0; i < 3; i++ {
+		current := plainPart{Mem.A1 + float64(i)}
+		if i == 0 {
+			best = &current
+			break
+		}
+	}
+	Mem.O1 = best.X
+	sum := 0.0
+	for i := range 3 {
+		best = &first
+		for step := range 2 {
+			current := plainPart{Mem.A1 + float64(i)}
+			if step == i {
+				best = &current
+				break
+			}
+		}
+		sum += best.X
+	}
+	Mem.O3 = sum + 3
+	counted := 9
+	index := &counted
+	for i := 0; ; i++ {
+		index = &i
+		if i == 4 {
+			break
+		}
+	}
+	Mem.O4 = float64(*index)
+}

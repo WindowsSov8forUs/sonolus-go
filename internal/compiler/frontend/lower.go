@@ -1442,6 +1442,7 @@ type lowerer struct {
 	payloadBirth              int
 	regions                   []*loopRegion
 	targetUses                []targetUse
+	passTargets               []passTarget
 	targetAdds                []targetAdd
 	bindingChanges            []bindingChange
 	ownedLocals               map[int]int
@@ -11193,6 +11194,7 @@ func (l *lowerer) forLoop(n *ast.ForStmt, label string) {
 	l.dynamic(func() { l.stmts(n.Body.List) })
 	l.jump(post)
 	l.setCurrent(post)
+	l.declarePass()
 	if n.Post != nil {
 		l.dynamic(func() { l.stmt(n.Post) })
 	}
@@ -11453,7 +11455,7 @@ func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerV
 		destination := l.operand(target)
 		if destination.aggregateLoad != nil {
 			l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
-		} else if destination.aggregate != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
+		} else if destination.aggregate != nil || destination.interface_ != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
 			l.storeDescriptor(destination, value, target)
 		} else {
 			l.store(destination, value, target)
@@ -11597,6 +11599,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	} else {
 		_ = builder.Return(ir.Value{Type: resultType})
 	}
+	l.checkPassTargets()
 	sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 	if len(l.errs) > 0 {
 		return nil, l.usesPackageInitialization, l.errs
