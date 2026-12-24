@@ -6103,6 +6103,9 @@ func (l *lowerer) materializeAs(name string, value lowerValue, node ast.Node, va
 	if isContainerValue(value) || value.stream != nil || value.aggregate != nil || len(value.slots) == 0 {
 		return value
 	}
+	if value.entity != nil && len(value.slots) == 1 {
+		return l.allocEntityView(name, value, node)
+	}
 	if _, ok := types.Unalias(value.type_).(*types.Pointer); ok {
 		return value
 	}
@@ -6673,6 +6676,9 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 	var result lowerValue
 	if resultType != nil && l.runtimeTypeOf(resultType).Slots != 0 {
 		result = l.allocZeroed("container.variant.result", resultType, call)
+		if binding, ok := l.entityBinding(resultType); ok && isPointerType(resultType) {
+			result.entity = &entityReferenceValue{binding: binding}
+		}
 	}
 	merge, invalid := l.newBlock(), l.newBlock()
 	blocks := make([]*ir.Block, len(variant.alternatives))

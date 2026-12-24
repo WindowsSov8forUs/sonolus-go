@@ -1871,3 +1871,53 @@ func (*ContainerPop) UpdateSequential() {
 	Mem.O3 = list.Pop() + 2*list.Pop()
 	Mem.O4 = float64(list.Len()) + 1
 }
+
+type SharedPart struct {
+	play.Archetype `archetype:"name=SharedPart"`
+	X              float64 `archetype:"shared"`
+}
+
+func (part *SharedPart) UpdateSequential() { part.X = 0 }
+
+func sharedPart(index int) *SharedPart {
+	return (sonolus.EntityRef[SharedPart]{Index: float64(index)}).Get()
+}
+
+func sharedParts() sonolus.VarArray[*SharedPart] {
+	parts := sonolus.NewVarArray[*SharedPart](3)
+	parts.Append(sharedPart(1))
+	parts.Append(sharedPart(2))
+	return parts
+}
+
+type ContainerViews struct {
+	play.Archetype `archetype:"name=ContainerViews"`
+}
+
+func (*ContainerViews) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X, sharedPart(3).X = Mem.A0, Mem.A1, 7
+	parts := sharedParts()
+	Mem.O0 = parts.Get(1).X
+	first := parts.RemoveAt(0)
+	Mem.O1 = first.X
+	parts.Append(sharedPart(3))
+	parts.SortFunc(func(a, b *SharedPart) bool { return a.X > b.X })
+	parts.Get(0).X += 1
+	Mem.O2 = sharedPart(3).X
+	sharedPart(3).X = 7
+	Mem.O3 = parts.Get(0).X
+	Mem.O4 = parts.Pop().X
+}
+
+type EntityViewSwap struct {
+	play.Archetype `archetype:"name=EntityViewSwap"`
+}
+
+func (*EntityViewSwap) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	first, second := sharedPart(1), sharedPart(2)
+	first, second = second, first
+	Mem.O0, Mem.O1 = first.X, second.X
+	first.X = 9
+	Mem.O2 = sharedPart(2).X
+}
