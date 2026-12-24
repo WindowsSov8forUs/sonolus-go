@@ -19,4 +19,14 @@ type levelMemory struct {
 
 var Mem = levelMemory{}
 
+type pointerMemory struct {
+	sonolus.LevelMemoryResource
+	First   plainPart  // slot 11
+	Second  plainPart  // slot 12
+	Current *plainPart // slot 13
+	Other   *plainPart // slot 14
+}
+
+var Pointers = pointerMemory{}
+
 func main() {}

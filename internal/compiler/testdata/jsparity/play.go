@@ -1202,3 +1202,25 @@ func (*PointerCompare) UpdateSequential() {
 	i++
 	Mem.O3 = number(p == &list[i])
 }
+
+type LevelPointers struct {
+	play.Archetype `archetype:"name=LevelPointers"`
+}
+
+func (*LevelPointers) UpdateSequential() {
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	Pointers.Current, Pointers.Other = &Pointers.First, &Pointers.Second
+	p := Pointers.Current
+	for range 3 {
+		p.X += 1
+		p = Pointers.Other
+	}
+	Mem.O0, Mem.O1 = Pointers.First.X, Pointers.Second.X
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1 - 1}
+	local := plainPart{Mem.A1}
+	q := Pointers.Current
+	if Mem.A0 > 0 {
+		q = &local
+	}
+	Mem.O2, Mem.O3 = q.X, Pointers.First.X
+}

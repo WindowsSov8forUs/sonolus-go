@@ -897,3 +897,13 @@ func (l *lowerer) loopVariables(statement *ast.ForStmt) []types.Object {
 	}
 	return variables
 }
+
+// copyPointerVariable copies a pointer into a new variable. A pointer read from
+// level memory is normally kept as the number stored there; a variable that is
+// assigned again gets a set of targets, so it can refer to any variable later.
+func (l *lowerer) copyPointerVariable(object types.Object, name string, source lowerValue, node ast.Node) lowerValue {
+	if source.persistentPointer != nil && l.frames[len(l.frames)-1].reboundValues[object] {
+		source = l.finitePersistentPointer(source, node)
+	}
+	return l.copyPointerValue(name, source, node)
+}

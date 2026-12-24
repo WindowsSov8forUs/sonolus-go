@@ -1534,6 +1534,16 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 					}
 				}
 			}
+		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN {
+				for _, target := range []ast.Expr{node.Key, node.Value} {
+					if identifier, ok := target.(*ast.Ident); ok && identifier.Name != "_" {
+						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
+							frame.mutableValues[object], frame.reboundValues[object] = true, true
+						}
+					}
+				}
+			}
 		case *ast.IncDecStmt:
 			markMutable(node.X)
 		case *ast.UnaryExpr:
@@ -3136,7 +3146,7 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 			l.bind(obj, value)
 			return
 		}
-		l.bind(obj, l.copyPointerValue(name, value, node))
+		l.bind(obj, l.copyPointerVariable(obj, name, value, node))
 		return
 	}
 	if isContainerValue(value) {
@@ -10568,7 +10578,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if isStaticPointer(values[i]) {
 			values[i].type_ = objectType
 			identifier := n.Lhs[i].(*ast.Ident)
-			l.bind(object, l.copyPointerValue(identifier.Name, values[i], identifier))
+			l.bind(object, l.copyPointerVariable(object, identifier.Name, values[i], identifier))
 			skipStore[i] = true
 			continue
 		}
