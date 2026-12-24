@@ -544,13 +544,21 @@ func (l *lowerer) finitePersistentPointer(value lowerValue, node ast.Node) lower
 	}}}
 }
 
+// pointerLoad is a value read through a pointer variable: the slots
+// [offset, offset+size) of its target, or the part the indexes select from there.
 type pointerLoad struct {
-	pointer     *pointerValue
-	offset      int
-	size        int
-	index       ir.Expr
-	arrayLength int
-	stride      int
+	pointer *pointerValue
+	pointee types.Type
+	offset  int
+	size    int
+	indexes []pointerIndex
+}
+
+type pointerIndex struct {
+	index  ir.Expr
+	length int
+	stride int
+	offset int
 }
 
 func (l *lowerer) persistentPointerAddress(value lowerValue, storage string, node ast.Node) (ir.Expr, bool) {
@@ -3227,53 +3235,38 @@ func (l *lowerer) store(dst, src lowerValue, node ast.Node) {
 }
 
 func (l *lowerer) storePointerLoad(load *pointerLoad, src lowerValue, node ast.Node) {
-	if load == nil || load.pointer == nil || len(load.pointer.tag.slots) != 1 {
-		l.errorAt(node, "dynamic pointer store has no target tag")
+	l.dispatchPointer(load.pointer, node, func(target []ir.Place) {
+		places, ok := l.pointerLoadPlaces(load, target, node)
+		if !ok || len(places) == 0 {
+			return
+		}
+		if err := l.builder.Store(places, ir.Value{Type: l.runtimeTypeOf(src.type_), Slots: src.slots}, sourcePos(l.pkg, node.Pos())); err != nil {
+			l.errorAt(node, "%v", err)
+		}
+	})
+}
+
+// dispatchPointer runs visit for the target a pointer variable refers to.
+func (l *lowerer) dispatchPointer(pointer *pointerValue, node ast.Node, visit func([]ir.Place)) {
+	if pointer == nil || len(pointer.tag.slots) != 1 {
+		l.errorAt(node, "dynamic pointer has no target tag")
 		return
 	}
-	if len(src.slots) != load.size {
-		l.errorAt(node, "dynamic pointer store layout mismatch: %d slots for %d target slots", len(src.slots), load.size)
-		return
-	}
-	src = l.materialize("pointer.store", src, node)
 	merge, invalid := l.newBlock(), l.newBlock()
-	blocks := make([]*ir.Block, len(load.pointer.targets(l, node)))
+	blocks := make([]*ir.Block, len(pointer.targets(l, node)))
 	cases := make([]ir.SwitchCase, len(blocks))
 	for index := range blocks {
 		blocks[index] = l.newBlock()
 		cases[index] = ir.SwitchCase{Value: float64(index), Target: blocks[index].ID}
 	}
-	_ = l.builder.Switch(load.pointer.tag.slots[0], cases, invalid)
-	for index, target := range load.pointer.alternatives {
+	_ = l.builder.Switch(pointer.tag.slots[0], cases, invalid)
+	for index, target := range pointer.alternatives {
 		l.setCurrent(blocks[index])
 		if target == nil {
 			l.terminateRuntime(node, "nil pointer dereference")
 			continue
 		}
-		places := target
-		if load.index != nil {
-			if load.offset < 0 || load.offset+load.arrayLength*load.stride > len(target) {
-				l.errorAt(node, "dynamic pointer target %d has invalid indexed layout", index)
-				places = nil
-			} else {
-				places = make([]ir.Place, load.size)
-				for slot := range places {
-					places[slot] = l.dynamicArrayPlace(target[load.offset], load.index, load.arrayLength, load.stride, slot, node)
-				}
-			}
-		}
-		if load.index == nil && load.offset+load.size > len(target) {
-			l.errorAt(node, "dynamic pointer target %d has invalid layout", index)
-		} else {
-			if load.index == nil {
-				places = target[load.offset : load.offset+load.size]
-			}
-			if len(places) != 0 {
-				if err := l.builder.Store(places, ir.Value{Type: l.runtimeTypeOf(src.type_), Slots: src.slots}, sourcePos(l.pkg, node.Pos())); err != nil {
-					l.errorAt(node, "%v", err)
-				}
-			}
-		}
+		visit(target)
 		l.jump(merge)
 	}
 	l.setCurrent(invalid)
@@ -3281,8 +3274,51 @@ func (l *lowerer) storePointerLoad(load *pointerLoad, src lowerValue, node ast.N
 	l.setCurrent(merge)
 }
 
+// part selects a field or a fixed element of the loaded value.
+func (load *pointerLoad) part(offset, size int) *pointerLoad {
+	result := *load
+	result.size = size
+	if last := len(load.indexes) - 1; last >= 0 {
+		result.indexes = append([]pointerIndex(nil), load.indexes...)
+		result.indexes[last].offset += offset
+	} else {
+		result.offset += offset
+	}
+	return &result
+}
+
+// pointerLoadPlaces applies the path of a load to one target of its pointer.
+func (l *lowerer) pointerLoadPlaces(load *pointerLoad, target []ir.Place, node ast.Node) ([]ir.Place, bool) {
+	places := make([]ir.Place, load.size)
+	if load.size == 0 {
+		return places, true
+	}
+	last := len(load.indexes) - 1
+	size := load.size
+	if last >= 0 {
+		size = load.indexes[0].length * load.indexes[0].stride
+	}
+	if len(target) != l.runtimeTypeOf(load.pointee).Slots || load.offset < 0 || load.offset+size > len(target) {
+		l.errorAt(node, "dynamic pointer target has invalid layout")
+		return nil, false
+	}
+	if last < 0 {
+		copy(places, target[load.offset:])
+		return places, true
+	}
+	base := target[load.offset]
+	for _, step := range load.indexes[:last] {
+		base = l.dynamicArrayPlace(base, step.index, step.length, step.stride, step.offset, node)
+	}
+	step := load.indexes[last]
+	for slot := range places {
+		places[slot] = l.dynamicArrayPlace(base, step.index, step.length, step.stride, step.offset+slot, node)
+	}
+	return places, true
+}
+
 func (l *lowerer) addressPointerLoad(load *pointerLoad, pointerType types.Type, node ast.Node) lowerValue {
-	if load == nil || load.pointer == nil || len(load.pointer.tag.slots) != 1 {
+	if len(load.pointer.tag.slots) != 1 {
 		l.errorAt(node, "dynamic pointer address has no target tag")
 		return zeroValue(pointerType)
 	}
@@ -3291,23 +3327,9 @@ func (l *lowerer) addressPointerLoad(load *pointerLoad, pointerType types.Type, 
 		if target == nil {
 			continue
 		}
-		if load.index == nil {
-			if load.offset < 0 || load.offset+load.size > len(target) {
-				l.errorAt(node, "dynamic pointer target %d has invalid address layout", index)
-				continue
-			}
-			alternatives[index] = l.freezePlaces(append([]ir.Place(nil), target[load.offset:load.offset+load.size]...), node)
-			continue
+		if places, ok := l.pointerLoadPlaces(load, target, node); ok {
+			alternatives[index] = l.freezePlaces(places, node)
 		}
-		if load.offset < 0 || load.offset+load.arrayLength*load.stride > len(target) {
-			l.errorAt(node, "dynamic pointer target %d has invalid indexed address layout", index)
-			continue
-		}
-		places := make([]ir.Place, load.size)
-		for slot := range places {
-			places[slot] = l.dynamicArrayPlace(target[load.offset], load.index, load.arrayLength, load.stride, slot, node)
-		}
-		alternatives[index] = l.freezePlaces(places, node)
 	}
 	return lowerValue{
 		type_: pointerType,
@@ -3319,143 +3341,43 @@ func (l *lowerer) addressPointerLoad(load *pointerLoad, pointerType types.Type, 
 	}
 }
 
-func (l *lowerer) loadPointerIndex(value lowerValue, pointer *types.Pointer, array *types.Array, index lowerValue, node ast.Node) lowerValue {
-	if value.pointer == nil || len(value.pointer.tag.slots) != 1 {
-		l.errorAt(node, "dynamic pointer has no target tag")
-		return zeroValue(array.Elem())
-	}
+// loadPointerIndex reads an array element at a run-time index through a pointer.
+func (l *lowerer) loadPointerIndex(load *pointerLoad, array *types.Array, index lowerValue, node ast.Node) lowerValue {
 	index = l.materialize("pointer.index", index, node)
 	condition := l.pure(resource.RuntimeFunctionAnd, node,
 		l.pure(resource.RuntimeFunctionGreaterOr, node, index.slots[0], ir.Const{}),
 		l.pure(resource.RuntimeFunctionLess, node, index.slots[0], ir.Const{Value: float64(array.Len())}))
 	l.guard(node, condition)
 	stride := l.runtimeTypeOf(types.NewArray(array.Elem(), 1)).Slots
-	result := l.allocZeroed("pointer.index.load", array.Elem(), node)
-	merge, invalid := l.newBlock(), l.newBlock()
-	blocks := make([]*ir.Block, len(value.pointer.targets(l, node)))
-	cases := make([]ir.SwitchCase, len(blocks))
-	for alternative := range blocks {
-		blocks[alternative] = l.newBlock()
-		cases[alternative] = ir.SwitchCase{Value: float64(alternative), Target: blocks[alternative].ID}
-	}
-	_ = l.builder.Switch(value.pointer.tag.slots[0], cases, invalid)
-	for alternative, target := range value.pointer.alternatives {
-		l.setCurrent(blocks[alternative])
-		if target == nil {
-			l.terminateRuntime(node, "nil pointer dereference")
-			continue
-		}
-		if len(target) != int(array.Len())*stride {
-			l.errorAt(node, "dynamic pointer target %d has %d slots; expected %d", alternative, len(target), int(array.Len())*stride)
-		} else {
-			slots := make([]ir.Expr, stride)
-			for slot := range slots {
-				place := l.dynamicArrayPlace(target[0], index.slots[0], int(array.Len()), stride, slot, node)
-				slots[slot] = ir.Load{Place: place}
-			}
-			if err := l.builder.Store(result.places, ir.Value{Type: l.runtimeTypeOf(array.Elem()), Slots: slots}, sourcePos(l.pkg, node.Pos())); err != nil {
-				l.errorAt(node, "%v", err)
-			}
-		}
-		l.jump(merge)
-	}
-	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
-	l.setCurrent(merge)
-	result.type_ = array.Elem()
-	result.pointerLoad = &pointerLoad{pointer: value.pointer, size: stride, index: index.slots[0], arrayLength: int(array.Len()), stride: stride}
-	_ = pointer
-	return result
+	element := *load
+	element.size = stride
+	element.indexes = append(append([]pointerIndex(nil), load.indexes...), pointerIndex{index: index.slots[0], length: int(array.Len()), stride: stride})
+	return l.readPointerLoad("pointer.index.load", &element, array.Elem(), node)
 }
 
-func (l *lowerer) loadPointerArrayIndex(base lowerValue, array *types.Array, index lowerValue, node ast.Node) lowerValue {
-	load := base.pointerLoad
-	if load == nil || load.pointer == nil || len(load.pointer.tag.slots) != 1 {
-		l.errorAt(node, "dynamic pointer array has no target tag")
-		return zeroValue(array.Elem())
-	}
-	index = l.materialize("pointer.index", index, node)
-	condition := l.pure(resource.RuntimeFunctionAnd, node,
-		l.pure(resource.RuntimeFunctionGreaterOr, node, index.slots[0], ir.Const{}),
-		l.pure(resource.RuntimeFunctionLess, node, index.slots[0], ir.Const{Value: float64(array.Len())}))
-	l.guard(node, condition)
-	stride := l.runtimeTypeOf(types.NewArray(array.Elem(), 1)).Slots
-	result := l.allocZeroed("pointer.index.load", array.Elem(), node)
-	merge, invalid := l.newBlock(), l.newBlock()
-	blocks := make([]*ir.Block, len(load.pointer.targets(l, node)))
-	cases := make([]ir.SwitchCase, len(blocks))
-	for alternative := range blocks {
-		blocks[alternative] = l.newBlock()
-		cases[alternative] = ir.SwitchCase{Value: float64(alternative), Target: blocks[alternative].ID}
-	}
-	_ = l.builder.Switch(load.pointer.tag.slots[0], cases, invalid)
-	for alternative, target := range load.pointer.alternatives {
-		l.setCurrent(blocks[alternative])
-		if target == nil {
-			l.terminateRuntime(node, "nil pointer dereference")
-			continue
+func (l *lowerer) readPointerLoad(name string, load *pointerLoad, valueType types.Type, node ast.Node) lowerValue {
+	result := l.allocZeroed(name, valueType, node)
+	l.dispatchPointer(load.pointer, node, func(target []ir.Place) {
+		places, ok := l.pointerLoadPlaces(load, target, node)
+		if !ok {
+			return
 		}
-		if load.offset < 0 || load.offset+int(array.Len())*stride > len(target) {
-			l.errorAt(node, "dynamic pointer target %d has invalid array layout", alternative)
-		} else {
-			slots := make([]ir.Expr, stride)
-			for slot := range slots {
-				place := l.dynamicArrayPlace(target[load.offset], index.slots[0], int(array.Len()), stride, slot, node)
-				slots[slot] = ir.Load{Place: place}
-			}
-			if err := l.builder.Store(result.places, ir.Value{Type: l.runtimeTypeOf(array.Elem()), Slots: slots}, sourcePos(l.pkg, node.Pos())); err != nil {
-				l.errorAt(node, "%v", err)
-			}
+		slots := make([]ir.Expr, len(places))
+		for slot, place := range places {
+			slots[slot] = ir.Load{Place: place}
 		}
-		l.jump(merge)
-	}
-	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
-	l.setCurrent(merge)
-	result.type_ = array.Elem()
-	result.pointerLoad = &pointerLoad{pointer: load.pointer, offset: load.offset, size: stride, index: index.slots[0], arrayLength: int(array.Len()), stride: stride}
+		if err := l.builder.Store(result.places, ir.Value{Type: l.runtimeTypeOf(valueType), Slots: slots}, sourcePos(l.pkg, node.Pos())); err != nil {
+			l.errorAt(node, "%v", err)
+		}
+	})
+	result.type_ = valueType
+	result.pointerLoad = load
 	return result
 }
 
 func (l *lowerer) loadPointer(value lowerValue, pointer *types.Pointer, node ast.Node) lowerValue {
-	if value.pointer == nil || len(value.pointer.tag.slots) != 1 {
-		l.errorAt(node, "dynamic pointer has no target tag")
-		return zeroValue(pointer.Elem())
-	}
-	result := l.allocZeroed("pointer.load", pointer.Elem(), node)
-	merge, invalid := l.newBlock(), l.newBlock()
-	blocks := make([]*ir.Block, len(value.pointer.targets(l, node)))
-	cases := make([]ir.SwitchCase, len(blocks))
-	for index := range blocks {
-		blocks[index] = l.newBlock()
-		cases[index] = ir.SwitchCase{Value: float64(index), Target: blocks[index].ID}
-	}
-	_ = l.builder.Switch(value.pointer.tag.slots[0], cases, invalid)
-	for index, target := range value.pointer.alternatives {
-		l.setCurrent(blocks[index])
-		if target == nil {
-			l.terminateRuntime(node, "nil pointer dereference")
-			continue
-		}
-		if len(target) != len(result.places) {
-			l.errorAt(node, "dynamic pointer target %d has %d slots; expected %d", index, len(target), len(result.places))
-		} else {
-			slots := make([]ir.Expr, len(target))
-			for slot, place := range target {
-				slots[slot] = ir.Load{Place: place}
-			}
-			if err := l.builder.Store(result.places, ir.Value{Type: l.runtimeTypeOf(pointer.Elem()), Slots: slots}, sourcePos(l.pkg, node.Pos())); err != nil {
-				l.errorAt(node, "%v", err)
-			}
-		}
-		l.jump(merge)
-	}
-	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
-	l.setCurrent(merge)
-	result.type_ = pointer.Elem()
-	result.pointerLoad = &pointerLoad{pointer: value.pointer, size: len(result.slots)}
-	return result
+	size := l.runtimeTypeOf(pointer.Elem()).Slots
+	return l.readPointerLoad("pointer.load", &pointerLoad{pointer: value.pointer, pointee: pointer.Elem(), size: size}, pointer.Elem(), node)
 }
 
 var binaryRuntime = map[token.Token]resource.RuntimeFunction{
@@ -4250,10 +4172,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				base.places = base.places[offset : offset+size]
 			}
 			if base.pointerLoad != nil {
-				load := *base.pointerLoad
-				load.offset += offset
-				load.size = size
-				base.pointerLoad = &load
+				base.pointerLoad = base.pointerLoad.part(offset, size)
 			}
 			base.entity = nil
 			if binding, exists := l.entityBinding(base.type_); exists {
@@ -4369,7 +4288,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 						l.errorAt(n, "array index must be scalar")
 						return zeroValue(array.Elem())
 					}
-					return l.loadPointerIndex(base, pointer, array, index, n)
+					return l.loadPointerIndex(&pointerLoad{pointer: base.pointer, pointee: pointer.Elem()}, array, index, n)
 				} else {
 					base.type_ = pointer.Elem()
 				}
@@ -4400,10 +4319,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				v.places = base.places[start : start+size]
 			}
 			if base.pointerLoad != nil {
-				load := *base.pointerLoad
-				load.offset += start
-				load.size = size
-				v.pointerLoad = &load
+				v.pointerLoad = base.pointerLoad.part(start, size)
 			}
 			if binding, exists := l.entityBinding(arr.Elem()); exists {
 				v.entity = &entityReferenceValue{binding: binding}
@@ -4421,7 +4337,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return lowerStreamValue(l, n, arr.Elem(), stream)
 		}
 		if base.pointerLoad != nil {
-			return l.loadPointerArrayIndex(base, arr, index, n)
+			return l.loadPointerIndex(base.pointerLoad, arr, index, n)
 		}
 		if value, ok := l.indexArithmeticConstantArray(base, arr, index, n); ok {
 			return value
@@ -11083,8 +10999,7 @@ func (l *lowerer) collectionLoop(n *ast.RangeStmt, label string, collection, poi
 		} else if collection.variadic != nil && arrayLength == 0 {
 			element = zeroValue(elementType)
 		} else if pointerArray != nil {
-			pointer, _ := types.Unalias(pointerCollection.type_).(*types.Pointer)
-			element = l.loadPointerIndex(pointerCollection, pointer, pointerArray, index, n)
+			element = l.loadPointerIndex(&pointerLoad{pointer: pointerCollection.pointer, pointee: pointerArray}, pointerArray, index, n)
 		} else if size == 0 {
 			element = l.zeroRuntimeValue(elementType)
 		} else if collection.container != nil {

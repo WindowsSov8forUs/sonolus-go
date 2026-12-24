@@ -1224,3 +1224,25 @@ func (*LevelPointers) UpdateSequential() {
 	}
 	Mem.O2, Mem.O3 = q.X, Pointers.First.X
 }
+
+type paired struct{ X, Y float64 }
+
+type PointerGrid struct {
+	play.Archetype `archetype:"name=PointerGrid"`
+}
+
+func (*PointerGrid) UpdateSequential() {
+	grid := [2][2]plainPart{{{Mem.A0}, {Mem.A0}}, {{Mem.A0}, {Mem.A0}}}
+	i := int(Mem.A1)
+	p := &grid
+	p[1][i].X += 1
+	p[i][0].X += 2
+	Mem.O0, Mem.O1 = grid[1][1].X, grid[1][0].X
+	x := &p[i][i].X
+	*x *= 2
+	Mem.O2 = grid[1][1].X
+	nodes := [2]paired{{1, 1}, {1, 1}}
+	q := &nodes
+	q[i].Y += 1
+	Mem.O3 = nodes[1].Y
+}
