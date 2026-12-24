@@ -75,7 +75,7 @@ Fast 首先尝试顺序分配；超过限制时使用活性复用。快速布局
 - CFG 清理和小条件块合并。
 - ToSSA、两轮 SCCP、FromSSA。
 - 普通与高级 DCE。
-- variable inline、aggressive inline。
+- variable inline、aggressive inline，以及只用一次的可变读取前移（`ForwardSingleReads`）。
 - associative flatten/unflatten 和 redundant argument removal。
 - if-chain 到 switch 重写、switch/exit 规范化。
 - LICM、CSE、copy coalescing。
@@ -110,6 +110,8 @@ Phi 必须覆盖每个可达前驱，同一前驱的多个 switch case 只占一
 Go 在 CopyCoalesce 前额外执行一次 AdvancedDeadCodeElimination，删除会制造无效干涉的死写入；合并后的原有清理继续删除新产生的死复制。这个顺序差异来自 Go 保留完整 allocation 干涉图的实现，不能只照搬 Py 基于存活集合的 copy 图规则。SSA 消除与控制流合并之后，再执行一次受成本约束的 InlineVars 与 AdvancedDeadCodeElimination，清理重复条件使用消失后留下的单次快照。
 
 `InlineVars` 的普通和 aggressive 形式均排除存在动态索引访问的整个 local，包括通过赋值地址表达式间接读取的数组。动态写入可能覆盖任意固定槽，不能只统计 `LocalPlace` 赋值就认定该槽只有一个定义。其余普通 local 只有在唯一赋值支配所有读取、且同 block 内赋值严格早于读取时才能替换；赋值右侧与地址表达式都属于写入前的读取。SSA 与合法的普通 local 内联继续保留。
+
+`InlineVars` 不移动会变的内存读取，每个这样的值都要多一次临时写入和一次读取。`ForwardSingleReads` 在 FromSSA 之前补上这一步：值只用一次、与使用处在同一 block 时，直接移到使用处。两者之间只要有对内存或数组的写入，或有副作用的调用，就保留原位；因此不需要判断两个内存地址是否重叠。单个表达式的大小和深度上限与内联相同。
 
 ### 表达式展开的编译资源预算
 

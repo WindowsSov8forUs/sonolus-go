@@ -7,7 +7,7 @@ The Go pass organization retains its historical `1040bc0` provenance:
 
 - `MINIMAL_PASSES`: `VisibleConstants`, `FoldVisibleZeros`, `FoldConstantControl`, `RemoveUnreachable`, `CoalesceFlow`, `RemoveNoOps`, `RemoveUnreachable`, `SpillLateZeros`, `AllocateBasic`, and `RenumberBlocks`.
 - `FAST_PASSES`: `VisibleConstants`, `FoldVisibleZeros`, `CoalesceFlow`, `RemoveUnreachable`, `SpillLateZeros`, `TryAllocateBasic`, `CoalesceFlow`, and `RenumberBlocks`. Fast never enters SSA.
-- `STANDARD_PASSES`: starts with `VisibleConstants` and `FoldVisibleZeros`, then runs the pipeline based on `sonolus/backend/optimize/optimize.py` (SSA construction/destruction, SCCP, DCE, inlining, associative simplification, switch rewriting, LICM, CSE, copy coalescing), finishing with `SpillLateZeros`, liveness `Allocate`, and `RenumberBlocks`. Go additionally runs advanced dead-code elimination before copy coalescing: its interference graph includes writes to dead locals, unlike Py's live-set-only copy graph. The existing cleanup after copy coalescing removes newly dead copies.
+- `STANDARD_PASSES`: starts with `VisibleConstants` and `FoldVisibleZeros`, then runs the pipeline based on `sonolus/backend/optimize/optimize.py` (SSA construction/destruction, SCCP, DCE, inlining, associative simplification, switch rewriting, LICM, CSE, copy coalescing), finishing with `SpillLateZeros`, liveness `Allocate`, and `RenumberBlocks`. Go additionally runs `ForwardSingleReads` before SSA destruction, and advanced dead-code elimination before copy coalescing: its interference graph includes writes to dead locals, unlike Py's live-set-only copy graph. The existing cleanup after copy coalescing removes newly dead copies.
 
 The Go IR represents CFG edges and Phi arguments explicitly, so CFG passes also update predecessor IDs and split critical Phi edges before SSA destruction. Phi copies preserve simultaneous assignment by saving old destination values used by other copies before any destination is overwritten. Mode-specific memory has already been normalized by the frontend catalog; `NormalizeBlocks` therefore normalizes CFG order rather than coercing Python `BlockPlace` values.
 
@@ -42,6 +42,11 @@ resolved before use counting; mutable local and memory snapshots are not aliases
 Inlining expands newly inserted definitions transitively, caches expansions per
 callback, and rechecks the budget against the expanded expression. Phi destruction
 materializes constant SSA inputs directly on their selected predecessor edges.
+`ForwardSingleReads` moves a value that is used once to its use in the same
+block, also when it reads memory that can change. Any store except to another
+SSA place and any call with effects keeps the value where it was read, so no
+alias analysis of memory is needed. The size and depth limits per replacement
+are the same as for inlining, see below.
 After SSA destruction and flow coalescing, another bounded InlineVars and ADCE
 pair removes snapshots whose repeated condition use has just disappeared.
 
