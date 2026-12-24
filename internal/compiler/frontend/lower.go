@@ -4554,10 +4554,10 @@ func (l *lowerer) pointerEqual(left, right lowerValue, node ast.Node) ir.Expr {
 	result := ir.Expr(ir.Const{})
 	for leftIndex, leftPlaces := range leftTargets {
 		for rightIndex, rightPlaces := range rightTargets {
-			if !samePlaces(leftPlaces, rightPlaces) {
+			condition := l.sameAddress(leftPlaces, rightPlaces, node)
+			if condition == nil {
 				continue
 			}
-			condition := ir.Expr(ir.Const{Value: 1})
 			if leftTag != nil {
 				condition = l.pure(resource.RuntimeFunctionAnd, node, condition, l.pure(resource.RuntimeFunctionEqual, node, leftTag, ir.Const{Value: float64(leftIndex)}))
 			}

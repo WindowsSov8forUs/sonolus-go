@@ -1181,3 +1181,24 @@ func (*PointerSwap) UpdateSequential() {
 	left, right = right, left
 	Mem.O2, Mem.O3 = left.Get(0), right.Get(0)
 }
+
+type PointerCompare struct {
+	play.Archetype `archetype:"name=PointerCompare"`
+}
+
+func (*PointerCompare) UpdateSequential() {
+	list := [3]plainPart{{1}, {2}, {3}}
+	i := int(Mem.A0)
+	p := &list[i]
+	number := func(equal bool) float64 {
+		if equal {
+			return 1
+		}
+		return 0
+	}
+	Mem.O0 = number(p == &list[1])
+	Mem.O1 = number(p == &list[2])
+	Mem.O2 = number(p == &list[i])
+	i++
+	Mem.O3 = number(p == &list[i])
+}

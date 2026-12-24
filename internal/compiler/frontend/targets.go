@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"reflect"
 
+	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/ir"
 	"golang.org/x/tools/go/packages"
 )
@@ -814,6 +815,53 @@ func (l *lowerer) freezePlaces(places []ir.Place, node ast.Node) []ir.Place {
 		return places
 	}
 	return rebuild(copies)
+}
+
+// sameAddress compares two addresses at run time when an index decides.
+func (l *lowerer) sameAddress(left, right []ir.Place, node ast.Node) ir.Expr {
+	if samePlaces(left, right) {
+		return ir.Const{Value: 1}
+	}
+	if len(left) == 0 || len(left) != len(right) {
+		return nil
+	}
+	leftBase, leftOffset, leftDynamic := l.placeOffset(left[0], node)
+	rightBase, rightOffset, rightDynamic := l.placeOffset(right[0], node)
+	if leftBase != rightBase || !leftDynamic && !rightDynamic && leftOffset != rightOffset {
+		return nil
+	}
+	return l.pure(resource.RuntimeFunctionEqual, node, leftOffset, rightOffset)
+}
+
+func (l *lowerer) placeOffset(place ir.Place, node ast.Node) (base any, offset ir.Expr, dynamic bool) {
+	linear := func(index ir.Expr, stride, offset int) (ir.Expr, bool) {
+		if value, constant := index.(ir.Const); constant {
+			return ir.Const{Value: value.Value*float64(stride) + float64(offset)}, false
+		}
+		result := index
+		if stride != 1 {
+			result = l.pure(resource.RuntimeFunctionMultiply, node, result, ir.Const{Value: float64(stride)})
+		}
+		if offset != 0 {
+			result = l.pure(resource.RuntimeFunctionAdd, node, result, ir.Const{Value: float64(offset)})
+		}
+		return result, true
+	}
+	switch place := place.(type) {
+	case ir.LocalPlace:
+		return place.ID, ir.Const{Value: float64(place.Offset)}, false
+	case ir.IndexedLocalPlace:
+		offset, dynamic := linear(place.Index, place.Stride, place.Base+place.Offset)
+		return place.ID, offset, dynamic
+	case ir.MemoryPlace:
+		stride := place.Stride
+		if stride == 0 {
+			stride = 1
+		}
+		offset, dynamic := linear(place.Index, stride, place.Offset)
+		return place.Storage, offset, dynamic
+	}
+	return nil, nil, false
 }
 
 // detachTargets copies a pointer or container read from a variable that an

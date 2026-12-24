@@ -100,6 +100,7 @@ var jsParityCases = []struct {
 	{"LoopReturns", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 13, 7: 16}},
 	{"LoopSort", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 1}},
 	{"PointerSwap", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 5, 9: 3}},
+	{"PointerCompare", map[int]float64{0: 1}, map[int]float64{6: 1, 7: 0, 8: 1, 9: 0}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
