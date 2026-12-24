@@ -5095,8 +5095,65 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, receiver *lowerValue) 
 	}}
 }
 
+// spreadCall evaluates the argument of f(g()) where g returns several values.
+func (l *lowerer) spreadCall(call *ast.CallExpr) ([]lowerValue, bool) {
+	if len(call.Args) != 1 {
+		return nil, false
+	}
+	if _, ok := types.Unalias(l.pkg.TypesInfo.TypeOf(call.Args[0])).(*types.Tuple); !ok {
+		return nil, false
+	}
+	return l.splitMultiValue(l.expr(call.Args[0]), call.Args[0]), true
+}
+
+// splitMultiValue separates the results of a multi-value call.
+func (l *lowerer) splitMultiValue(combined lowerValue, node ast.Node) []lowerValue {
+	if len(combined.multi) != 0 {
+		return append([]lowerValue(nil), combined.multi...)
+	}
+	tuple, ok := types.Unalias(l.resolveType(combined.type_)).(*types.Tuple)
+	if !ok {
+		l.errorAt(node, "expected one statically typed multi-value result")
+		return nil
+	}
+	values := make([]lowerValue, tuple.Len())
+	offset := 0
+	for i := range values {
+		// Split by the returned types: blank targets have no type in an
+		// ordinary assignment but still consume their full result layout.
+		typ := l.resolveType(tuple.At(i).Type())
+		size := l.runtimeTypeOf(typ).Slots
+		if offset+size > len(combined.slots) {
+			l.errorAt(node, "internal type-layout inconsistency while expanding a multi-value result: result has %d slots, value %d requires slots [%d:%d]", len(combined.slots), i+1, offset, offset+size)
+			return nil
+		}
+		values[i] = lowerValue{type_: typ, slots: combined.slots[offset : offset+size]}
+		offset += size
+	}
+	if offset != len(combined.slots) {
+		l.errorAt(node, "internal type-layout inconsistency while expanding a multi-value result: consumed %d of %d result slots", offset, len(combined.slots))
+		return nil
+	}
+	return values
+}
+
 func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument) []callArgument {
 	args := append([]callArgument(nil), receiver...)
+	if values, ok := l.spreadCall(call); ok {
+		results, _ := types.Unalias(l.pkg.TypesInfo.TypeOf(call.Args[0])).(*types.Tuple)
+		for index, value := range values {
+			if results != nil && isFunctionType(results.At(index).Type()) {
+				if value.callable == nil {
+					l.errorAt(call.Args[0], "function argument must have one statically known callable target")
+					continue
+				}
+				args = append(args, callArgument{callable: value.callable})
+				continue
+			}
+			args = append(args, callArgument{value: l.materializeVar("call.arg", value, call.Args[0])})
+		}
+		return args
+	}
 	for i, argument := range call.Args {
 		if call.Ellipsis.IsValid() && i == len(call.Args)-1 {
 			value := l.expr(argument)
@@ -5406,8 +5463,14 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			args = append(args, l.callReceiver(sel, fn))
 		}
 	}
-	for _, arg := range n.Args {
-		args = append(args, l.materializeVar("call.arg", l.expr(arg), arg))
+	if values, ok := l.spreadCall(n); ok {
+		for _, value := range values {
+			args = append(args, l.materializeVar("call.arg", value, n.Args[0]))
+		}
+	} else {
+		for _, arg := range n.Args {
+			args = append(args, l.materializeVar("call.arg", l.expr(arg), arg))
+		}
 	}
 	if symbol, ok := catalog.LookupObject(fn); ok {
 		return l.lowerCatalogRecipe(n, symbol, args)
@@ -5627,11 +5690,16 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 			l.errorAt(n, "Go builtin %s requires at least one argument", builtin.Name())
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
-		values := make([]ir.Expr, 0, len(n.Args))
-		for _, argument := range n.Args {
-			value := l.materializeVar("builtin.arg", l.expr(argument), argument)
+		arguments, spread := l.spreadCall(n)
+		if !spread {
+			for _, argument := range n.Args {
+				arguments = append(arguments, l.materializeVar("builtin.arg", l.expr(argument), argument))
+			}
+		}
+		values := make([]ir.Expr, 0, len(arguments))
+		for _, value := range arguments {
 			if len(value.slots) != 1 {
-				l.errorAt(argument, "Go builtin %s only supports scalar numeric arguments", builtin.Name())
+				l.errorAt(n, "Go builtin %s only supports scalar numeric arguments", builtin.Name())
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			values = append(values, value.slots[0])
@@ -10379,37 +10447,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		}
 	}
 	if len(values) == 1 && len(n.Lhs) > 1 {
-		combined := values[0]
-		if len(combined.multi) != 0 {
-			if len(combined.multi) != len(n.Lhs) {
-				l.errorAt(n, "multiple assignment received %d descriptor values for %d targets", len(combined.multi), len(n.Lhs))
-				return
-			}
-			values = append([]lowerValue(nil), combined.multi...)
-		} else {
-			tuple, ok := types.Unalias(l.resolveType(combined.type_)).(*types.Tuple)
-			if !ok || tuple.Len() != len(n.Lhs) {
-				l.errorAt(n, "multiple assignment requires one value per target or one statically typed multi-value result")
-				return
-			}
-			values = make([]lowerValue, len(n.Lhs))
-			offset := 0
-			for i := range n.Lhs {
-				// Split by the returned types: blank targets have no type in an
-				// ordinary assignment but still consume their full result layout.
-				typ := l.resolveType(tuple.At(i).Type())
-				size := l.runtimeTypeOf(typ).Slots
-				if offset+size > len(combined.slots) {
-					l.errorAt(n, "internal type-layout inconsistency while expanding multiple assignment: result has %d slots, target %d requires slots [%d:%d]", len(combined.slots), i+1, offset, offset+size)
-					return
-				}
-				values[i] = lowerValue{type_: typ, slots: combined.slots[offset : offset+size]}
-				offset += size
-			}
-			if offset != len(combined.slots) {
-				l.errorAt(n, "internal type-layout inconsistency while expanding multiple assignment: consumed %d of %d result slots", offset, len(combined.slots))
-				return
-			}
+		values = l.splitMultiValue(values[0], n)
+		if values == nil {
+			return
 		}
 	}
 	if len(values) != len(n.Lhs) {

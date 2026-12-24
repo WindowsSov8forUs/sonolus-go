@@ -956,3 +956,23 @@ func (*BlankClosure) UpdateSequential() {
 	_ = k
 	Mem.O0 = Mem.A0
 }
+
+type SpreadCall struct {
+	play.Archetype `archetype:"name=SpreadCall"`
+}
+
+func (*SpreadCall) UpdateSequential() {
+	pair := func(x float64) (float64, float64) { return x, 2 }
+	join := func(x, y float64) float64 { return x*10 + y }
+	sum := func(values ...float64) float64 {
+		total := 0.0
+		for _, value := range values {
+			total += value
+		}
+		return total
+	}
+	Mem.O0 = join(pair(Mem.A0))
+	Mem.O1 = math.Max(pair(Mem.A0))
+	Mem.O2 = sum(pair(Mem.A0))
+	Mem.O3 = min(pair(Mem.A0))
+}

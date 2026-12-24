@@ -1586,6 +1586,7 @@ func TestParseDeclarationsRejectsInvalidStaticDSL(t *testing.T) {
 		{"./testdata/invalidcurrententityref", "is not a base of current archetype"},
 		{"./testdata/invalidarchetypeid", "is abstract and has no runtime ID"},
 		{"./testdata/invalidnilinterface", "static interface variant has no alternatives"},
+		{"./testdata/invalidspreadfunction", "function values cannot be returned"},
 	}
 	for _, test := range tests {
 		t.Run(test.pattern, func(t *testing.T) {
