@@ -1854,3 +1854,20 @@ func (*ContainerSearch) UpdateSequential() {
 	}
 	Mem.O4 = float64(at) + 5
 }
+
+type ContainerPop struct {
+	play.Archetype `archetype:"name=ContainerPop"`
+}
+
+func (*ContainerPop) UpdateSequential() {
+	list := sonolus.NewVarArray[float64](3)
+	list.Append(1)
+	list.Append(Mem.A0)
+	list.Append(Mem.A1)
+	Mem.O0 = list.Pop()
+	last := list.Pop()
+	list.Append(9)
+	Mem.O1, Mem.O2 = last, list.Get(0)
+	Mem.O3 = list.Pop() + 2*list.Pop()
+	Mem.O4 = float64(list.Len()) + 1
+}

@@ -6820,8 +6820,9 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	case "varArray.pop":
 		l.guard(n, l.pure(resource.RuntimeFunctionGreater, n, size, ir.Const{}))
 		newSize := l.pure(resource.RuntimeFunctionSubtract, n, size, ir.Const{Value: 1})
+		result := l.materialize("container.popped", indexValue(newSize, 0, c.stride, c.element), n)
 		l.store(lowerValue{type_: types.Typ[types.Int], slots: []ir.Expr{size}, places: receiver.places[:1]}, scalar(newSize, types.Typ[types.Int]), n)
-		return indexValue(newSize, 0, c.stride, c.element)
+		return result
 	case "varArray.removeAt":
 		if len(args) == 2 {
 			l.guard(n, indexInRange(args[1].slots[0], false))
