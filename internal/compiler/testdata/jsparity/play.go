@@ -1519,3 +1519,85 @@ func (*LoopStorage) UpdateSequential() {
 	}
 	Mem.O0, Mem.O1 = value.read(), sum
 }
+
+type ownership struct {
+	Part  *plainPart
+	Count float64
+}
+
+type LevelWholeValues struct {
+	play.Archetype `archetype:"name=LevelWholeValues"`
+}
+
+func (*LevelWholeValues) UpdateSequential() {
+	Pointers.First.X, Pointers.Second.X = Mem.A0, Mem.A1
+	owner := ownership{&Pointers.First, 1}
+	Pointers.Owner = owner
+	Pointers.Owner.Part.X += 1
+	Pointers.Owners[0] = ownership{&Pointers.Second, 2}
+	Pointers.Owners[1] = Pointers.Owner
+	copied := Pointers.Owners[0]
+	copied.Part.X += 2
+	copied.Count = 9
+	Pointers.Owners[0].Count = 3
+	Pointers.Parts = [2]*plainPart{&Pointers.First, &Pointers.Second}
+	for index, part := range Pointers.Parts {
+		part.X += float64(index + 1)
+		Pointers.Parts[1] = nil
+	}
+	Mem.O0, Mem.O1 = Pointers.First.X, Pointers.Second.X
+	Mem.O2 = Pointers.Owners[0].Count*10 + Pointers.Owners[1].Count
+	Mem.O3 = copied.Count
+}
+
+type shownPart struct {
+	Value gauge
+	Count float64
+}
+
+func truths(values ...bool) float64 {
+	total := 0.0
+	for _, value := range values {
+		total *= 2
+		if value {
+			total += 1
+		}
+	}
+	return total
+}
+
+type PointerComparisons struct {
+	play.Archetype `archetype:"name=PointerComparisons"`
+}
+
+func (*PointerComparisons) UpdateSequential() {
+	Pointers.Owner = ownership{&Pointers.First, 1}
+	copied := Pointers.Owner
+	Mem.O0 = truths(copied == Pointers.Owner, copied == ownership{&Pointers.First, 1}, copied == ownership{&Pointers.Second, 1})
+	Pointers.Owner.Part = &Pointers.Second
+	Mem.O0 = Mem.O0*8 + truths(copied == Pointers.Owner, copied != Pointers.Owner, ownership{nil, 1} == Pointers.Owner)
+	first, second := plainPart{Mem.A0}, plainPart{Mem.A0}
+	left, right := ownership{&second, 1}, ownership{&first, 1}
+	parts := [2]*plainPart{&second, nil}
+	Mem.O1 = truths(left == right, parts == [2]*plainPart{&first, nil}, left == copied)
+	left.Part, parts[0] = &first, &first
+	Mem.O1 = Mem.O1*8 + truths(left == right, parts == [2]*plainPart{&first, nil}, left != right)
+	var value, other gauge = reading{Mem.A0, 1}, reading{Mem.A1, 1}
+	Mem.O2 = truths(value == other, shownPart{value, 1} == shownPart{other, 1})
+	other = reading{Mem.A0, 1}
+	Mem.O2 = Mem.O2*4 + truths(value == other, shownPart{value, 1} == shownPart{other, 1})
+	Pointers.Counter = &Pointers.Head
+	link := Pointers.Counter
+	Mem.O3 = truths(link == Pointers.Counter)
+	Pointers.Counter = &Pointers.Tail
+	Mem.O3 = Mem.O3*2 + truths(link == Pointers.Counter)
+	single := [1]*plainPart{&second}
+	single[0] = &first
+	Mem.O4 = truths(single == [1]*plainPart{&first}) * 10
+	switch single {
+	case [1]*plainPart{&second}:
+		Mem.O4 += 1
+	case [1]*plainPart{&first}:
+		Mem.O4 += 2
+	}
+}

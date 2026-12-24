@@ -2271,6 +2271,9 @@ func (l *lowerer) newFullAggregateCell(name string, t types.Type, node ast.Node)
 }
 
 func (l *lowerer) storeAggregate(destination, source lowerValue, node ast.Node) {
+	if destination.aggregate == nil && source.aggregate != nil {
+		destination = l.attachLevelGlobalAggregate(destination, node)
+	}
 	if destination.aggregate == nil || source.aggregate == nil {
 		if destination.type_ != nil && source.type_ != nil && types.Identical(destination.type_, source.type_) && len(destination.slots) == len(source.slots) {
 			l.store(destination, source, node)
@@ -3798,6 +3801,17 @@ func foldBinaryConstants(op token.Token, left, right float64, resultType types.T
 // statements of h(a).x in front of the property it reads, so a scalar taken out
 // of an operand that emitted statements is a constant behind them.
 func (l *lowerer) expr(expr ast.Expr) lowerValue {
+	value := l.base(expr)
+	if value.levelGlobal != nil && value.aggregate == nil && l.containsAggregateDescriptor(value.type_) {
+		// The slots of a pointer field hold a handle there, not a tag.
+		return l.attachLevelGlobalAggregate(value, expr)
+	}
+	return value
+}
+
+// base is expr for the operand of a selector or an index, of which only a part
+// is read.
+func (l *lowerer) base(expr ast.Expr) lowerValue {
 	expr = ast.Unparen(expr)
 	start := l.here()
 	value := l.ownHandles(l.operand(expr), expr)
@@ -4031,18 +4045,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 		}
 		if (n.Op == token.EQL || n.Op == token.NEQ) && isStaticPointer(a) && isStaticPointer(b) {
-			var equal ir.Expr
-			uses := len(l.targetUses)
-			if l.isAggregatePointerType(a.type_) || l.isAggregatePointerType(b.type_) {
-				equal = l.aggregatePointerEqual(a, b, n)
-			} else {
-				equal = l.pointerEqual(a, b, n)
-			}
-			if a.nilPointer || b.nilPointer {
-				for index := uses; index < len(l.targetUses); index++ {
-					l.targetUses[index].nilOnly = true
-				}
-			}
+			equal := l.targetEqual(a, b, n)
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
 			}
@@ -4080,11 +4083,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				}
 			}
 		}
-		if (n.Op == token.EQL || n.Op == token.NEQ) && len(a.slots) == len(b.slots) && len(a.slots) != 1 && types.Comparable(a.type_) && types.Comparable(b.type_) {
-			equal := ir.Expr(ir.Const{Value: 1})
-			for i := range a.slots {
-				slotEqual := l.pure(resource.RuntimeFunctionEqual, n, a.slots[i], b.slots[i])
-				equal = l.pure(resource.RuntimeFunctionAnd, n, equal, slotEqual)
+		if (n.Op == token.EQL || n.Op == token.NEQ) && (len(a.slots) == len(b.slots) && len(a.slots) != 1 || l.containsAggregateDescriptor(a.type_)) && types.Comparable(a.type_) && types.Comparable(b.type_) {
+			equal, ok := l.valueEqual(ir.Const{Value: 1}, a, b, n)
+			if !ok {
+				l.errorAt(n, "unsupported comparison of %s", l.resolveType(a.type_))
+				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
@@ -4174,7 +4177,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return l.lowerLevelGlobalValue(n, declaration, storage, ir.Const{Value: float64(declaration.Offset)}, read, write)
 			}
 			l.markEntityBaseUse(n.X)
-			base := l.expr(n.X)
+			base := l.base(n.X)
 			if base.persistentPointer != nil {
 				pointer, ok := types.Unalias(base.type_).(*types.Pointer)
 				if !ok {
@@ -4342,12 +4345,14 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		l.errorAt(n, "unsupported selector %s", n.Sel.Name)
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 	case *ast.IndexExpr:
-		base, index := l.expr(n.X), l.expr(n.Index)
+		base, index := l.base(n.X), l.expr(n.Index)
 		if base.type_ == nil || index.type_ == nil {
 			return lowerValue{}
 		}
 		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
 			base = l.loadAggregatePointer(base, pointer, n)
+		} else if ok && base.persistentPointer != nil {
+			base = l.loadPersistentPointer(base, pointer, n)
 		}
 		if base.aggregate != nil && base.levelGlobal == nil {
 			arrayType := base.type_
@@ -4611,6 +4616,143 @@ func (l *lowerer) requireIntegerDivisor(node ast.Node, divisor ir.Expr, resultTy
 	return true
 }
 
+// valueEqual compares two values of one type and adds the result to equal, which can
+// be nil. It goes field by field: a pointer variable holds the number of its target
+// and a pointer in level memory an address, so equal pointers can hold two numbers.
+func (l *lowerer) valueEqual(equal ir.Expr, left, right lowerValue, node ast.Node) (ir.Expr, bool) {
+	and := func(condition ir.Expr) ir.Expr {
+		if equal == nil {
+			return condition
+		}
+		return l.pure(resource.RuntimeFunctionAnd, node, equal, condition)
+	}
+	t := types.Unalias(l.resolveType(left.type_))
+	switch {
+	case left.interface_ != nil && right.interface_ != nil:
+		condition, ok := l.interfaceEqual(left.interface_, right.interface_, node)
+		if !ok {
+			return nil, false
+		}
+		return and(condition), true
+	case left.interface_ != nil || right.interface_ != nil:
+		return nil, false
+	case isStaticPointer(left) && isStaticPointer(right):
+		return and(l.targetEqual(left, right, node)), true
+	case l.containsAggregateDescriptor(t):
+		count := 0
+		switch underlying := t.Underlying().(type) {
+		case *types.Struct:
+			count = underlying.NumFields()
+		case *types.Array:
+			count = int(underlying.Len())
+		}
+		for index := range count {
+			leftChild, leftOK := l.aggregateChild(left, index)
+			rightChild, rightOK := l.aggregateChild(right, index)
+			if !leftOK || !rightOK {
+				return nil, false
+			}
+			var ok bool
+			if equal, ok = l.valueEqual(equal, leftChild, rightChild, node); !ok {
+				return nil, false
+			}
+		}
+		return equal, true
+	}
+	if len(left.slots) != len(right.slots) {
+		return nil, false
+	}
+	for index := range left.slots {
+		equal = and(l.pure(resource.RuntimeFunctionEqual, node, left.slots[index], right.slots[index]))
+	}
+	return equal, true
+}
+
+// interfaceEqual compares two interfaces: both nil, or one type and equal values.
+func (l *lowerer) interfaceEqual(left, right *interfaceValue, node ast.Node) (ir.Expr, bool) {
+	is := func(variant *interfaceValue, index int) ir.Expr {
+		return l.pure(resource.RuntimeFunctionEqual, node, variant.tag.slots[0], ir.Const{Value: float64(index)})
+	}
+	result := l.pure(resource.RuntimeFunctionAnd, node, is(left, -1), is(right, -1))
+	rightTargets := right.targets(l, node)
+	for leftIndex, leftValue := range left.targets(l, node) {
+		for rightIndex, rightValue := range rightTargets {
+			if !types.Identical(l.resolveType(leftValue.type_), l.resolveType(rightValue.type_)) {
+				continue
+			}
+			if !types.Comparable(leftValue.type_) {
+				return nil, false
+			}
+			condition, ok := l.valueEqual(l.pure(resource.RuntimeFunctionAnd, node, is(left, leftIndex), is(right, rightIndex)), leftValue, rightValue, node)
+			if !ok {
+				return nil, false
+			}
+			result = l.pure(resource.RuntimeFunctionOr, node, result, condition)
+		}
+	}
+	return result, true
+}
+
+// targetEqual compares two pointers by what they point at.
+func (l *lowerer) targetEqual(left, right lowerValue, node ast.Node) ir.Expr {
+	uses := len(l.targetUses)
+	var equal ir.Expr
+	if l.isAggregatePointerType(left.type_) || l.isAggregatePointerType(right.type_) {
+		equal = l.aggregatePointerEqual(left, right, node)
+	} else {
+		equal = l.pointerEqual(left, right, node)
+	}
+	if left.nilPointer || right.nilPointer {
+		for index := uses; index < len(l.targetUses); index++ {
+			l.targetUses[index].nilOnly = true
+		}
+	}
+	return equal
+}
+
+// comparedAddress is the address in storage that a pointer holds, or -1 for a
+// target outside it: a pointer kept in storage never equals such a target.
+func (l *lowerer) comparedAddress(value lowerValue, storage string, node ast.Node) (ir.Expr, bool) {
+	var targets []lowerValue
+	var tag ir.Expr
+	switch {
+	case value.pointer != nil:
+		for _, places := range value.pointer.targets(l, node) {
+			targets = append(targets, lowerValue{type_: value.type_, places: places, nilPointer: len(places) == 0})
+		}
+		tag = value.pointer.tag.slots[0]
+	case value.aggregatePointer != nil:
+		targets, tag = value.aggregatePointer.targets(l, node), value.aggregatePointer.tag.slots[0]
+	default:
+		outside := false
+		switch {
+		case value.nilPointer || value.levelGlobal != nil:
+		case value.persistentPointer != nil && value.persistentPointer.storage != storage:
+			handle := value.persistentPointer.handle.slots[0]
+			return l.pure(resource.RuntimeFunctionIf, node, l.pure(resource.RuntimeFunctionEqual, node, handle, ir.Const{}), ir.Const{}, ir.Const{Value: -1}), true
+		case value.persistentPointer != nil:
+		case len(value.places) == 0:
+			outside = true
+		default:
+			place, memory := value.places[0].(ir.MemoryPlace)
+			outside = !memory || place.Storage != storage
+		}
+		if outside {
+			return ir.Const{Value: -1}, true
+		}
+		return l.persistentPointerAddress(value, storage, node)
+	}
+	addresses := make([]ir.Expr, len(targets))
+	for index, target := range targets {
+		address, ok := l.comparedAddress(target, storage, node)
+		if !ok {
+			return nil, false
+		}
+		addresses[index] = address
+	}
+	return l.selectPersistentPointerAddress(tag, addresses, storage, node)
+}
+
 func (l *lowerer) pointerEqual(left, right lowerValue, node ast.Node) ir.Expr {
 	if left.persistentPointer != nil || right.persistentPointer != nil {
 		storage := ""
@@ -4619,8 +4761,8 @@ func (l *lowerer) pointerEqual(left, right lowerValue, node ast.Node) ir.Expr {
 		} else {
 			storage = right.persistentPointer.storage
 		}
-		leftAddress, leftOK := l.persistentPointerAddress(left, storage, node)
-		rightAddress, rightOK := l.persistentPointerAddress(right, storage, node)
+		leftAddress, leftOK := l.comparedAddress(left, storage, node)
+		rightAddress, rightOK := l.comparedAddress(right, storage, node)
 		if !leftOK || !rightOK {
 			return ir.Const{}
 		}
@@ -4675,8 +4817,8 @@ func (l *lowerer) aggregatePointerEqual(left, right lowerValue, node ast.Node) i
 				} else {
 					storage = rightTarget.persistentPointer.storage
 				}
-				leftAddress, leftOK := l.persistentPointerAddress(leftTarget, storage, node)
-				rightAddress, rightOK := l.persistentPointerAddress(rightTarget, storage, node)
+				leftAddress, leftOK := l.comparedAddress(leftTarget, storage, node)
+				rightAddress, rightOK := l.comparedAddress(rightTarget, storage, node)
 				if !leftOK || !rightOK {
 					continue
 				}
@@ -10338,6 +10480,9 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 	var tag lowerValue
 	if n.Tag != nil {
 		tag = l.materialize("switch.tag", l.expr(n.Tag), n.Tag)
+		if tag.aggregate != nil {
+			tag = l.copyAggregate("switch.tag", tag, n.Tag)
+		}
 	}
 	for i, raw := range n.Body.List {
 		clause := raw.(*ast.CaseClause)
@@ -10351,7 +10496,12 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 					l.errorAt(expression, "switch comparison requires scalar values")
 					continue
 				}
-				condition = lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{ir.RuntimeCall{Function: resource.RuntimeFunctionEqual, Args: []ir.Expr{tag.slots[0], condition.slots[0]}, Result: irTypeOf(types.Typ[types.Bool]), Pure: true, Pos: sourcePos(l.pkg, expression.Pos())}}}
+				equal, ok := l.valueEqual(nil, tag, condition, expression)
+				if !ok {
+					l.errorAt(expression, "unsupported comparison of %s", l.resolveType(tag.type_))
+					continue
+				}
+				condition = lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{equal}}
 			}
 			if !l.scalarCondition(expression, condition) {
 				continue
@@ -10745,7 +10895,11 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			l.storeAggregatePointerLoad(destinations[i].aggregateLoad, values[i], lhs)
 			continue
 		}
-		if destinations[i].aggregate != nil && values[i].aggregate != nil {
+		if destinations[i].levelGlobal != nil && values[i].levelGlobal != nil {
+			l.store(destinations[i], values[i], lhs)
+			continue
+		}
+		if (destinations[i].aggregate != nil || destinations[i].levelGlobal != nil) && values[i].aggregate != nil {
 			l.storeAggregate(destinations[i], values[i], lhs)
 			continue
 		}
