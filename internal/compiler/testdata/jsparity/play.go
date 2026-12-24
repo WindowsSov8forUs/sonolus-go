@@ -945,3 +945,14 @@ func (*CompoundCall) UpdateSequential() {
 	setS := func(a float64) float64 { Mem.S0 = a; return 1 }
 	Mem.S0 += setS(Mem.A1)
 }
+
+type BlankClosure struct {
+	play.Archetype `archetype:"name=BlankClosure"`
+}
+
+func (*BlankClosure) UpdateSequential() {
+	f := func(x float64) float64 { return x + 1 }
+	_ = f
+	_ = k
+	Mem.O0 = Mem.A0
+}

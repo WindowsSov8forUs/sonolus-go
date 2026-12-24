@@ -10228,6 +10228,13 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			return
 		}
 	}
+	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && blankExpr(n.Lhs[0]) && isFunctionType(l.pkg.TypesInfo.TypeOf(n.Rhs[0])) {
+		// go/types records no type for a blank target.
+		if _, ok := l.staticCallable(n.Rhs[0]); !ok {
+			l.errorAt(n.Rhs[0], "function assignment requires a statically finite callable target")
+		}
+		return
+	}
 	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && isFunctionType(l.pkg.TypesInfo.TypeOf(n.Lhs[0])) {
 		if indexed, ok := n.Lhs[0].(*ast.IndexExpr); ok {
 			array := l.expr(indexed.X)

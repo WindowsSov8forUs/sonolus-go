@@ -88,6 +88,7 @@ var jsParityCases = []struct {
 	{"RecvPointerField", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 5, 8: 5}},
 	{"RecvMixedField", map[int]float64{0: 3}, map[int]float64{6: 6, 7: 4, 8: 5, 9: 8, 10: 5}},
 	{"CompoundCall", map[int]float64{0: 3, 1: 5}, map[int]float64{4: 6, 6: 4, 7: 2}},
+	{"BlankClosure", map[int]float64{0: 3}, map[int]float64{6: 3}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
