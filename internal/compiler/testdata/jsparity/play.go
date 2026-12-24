@@ -1246,3 +1246,25 @@ func (*PointerGrid) UpdateSequential() {
 	q[i].Y += 1
 	Mem.O3 = nodes[1].Y
 }
+
+type ElementFields struct {
+	play.Archetype `archetype:"name=ElementFields"`
+}
+
+func (*ElementFields) UpdateSequential() {
+	list := [2]linkedField{{Mem.A0, nil}, {Mem.A0, nil}}
+	i := int(Mem.A1)
+	list[i].X += 1
+	Mem.O0 = list[1].X
+	list[i].X++
+	Mem.O1 = list[1].X
+	parts := [2]mixedWhole{}
+	parts[i].List[i].X += 7
+	Mem.O2 = parts[1].List[1].X
+	outers := [2]linkedOuter{}
+	outers[i].V.X += 9
+	Mem.O3 = outers[1].V.X
+	p := &parts
+	p[i].Part.X += 2
+	Mem.O4 = parts[1].Part.X
+}

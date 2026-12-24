@@ -42,7 +42,6 @@ type lowerValue struct {
 	interface_        *interfaceValue
 	containerVariant  *finiteVariant[lowerValue]
 	aggregate         *aggregateValue
-	aggregateIndex    *aggregateIndexValue
 	aggregatePointer  *finiteVariant[lowerValue]
 	aggregateLoad     *aggregatePointerLoadValue
 	levelGlobal       *levelGlobalValue
@@ -51,12 +50,6 @@ type lowerValue struct {
 
 type aggregateValue struct {
 	fields []lowerValue
-}
-
-type aggregateIndexValue struct {
-	array lowerValue
-	index lowerValue
-	path  []int
 }
 
 type aggregatePointerLoadValue struct {
@@ -2337,34 +2330,6 @@ func aggregatePath(value lowerValue, path []int) (lowerValue, bool) {
 	return value, true
 }
 
-func (l *lowerer) storeAggregateIndex(indexed *aggregateIndexValue, source lowerValue, node ast.Node) {
-	if indexed == nil || indexed.array.aggregate == nil || len(indexed.index.slots) != 1 {
-		l.errorAt(node, "dynamic descriptor array assignment has no indexed backing")
-		return
-	}
-	merge, invalid := l.newBlock(), l.newBlock()
-	blocks := make([]*ir.Block, len(indexed.array.aggregate.fields))
-	cases := make([]ir.SwitchCase, len(blocks))
-	for position := range blocks {
-		blocks[position] = l.newBlock()
-		cases[position] = ir.SwitchCase{Value: float64(position), Target: blocks[position].ID}
-	}
-	_ = l.builder.Switch(indexed.index.slots[0], cases, invalid)
-	for position, block := range blocks {
-		l.setCurrent(block)
-		destination, ok := aggregatePath(indexed.array.aggregate.fields[position], indexed.path)
-		if !ok {
-			l.errorAt(node, "dynamic descriptor array assignment path is invalid")
-		} else {
-			l.storeDescriptor(destination, source, node)
-		}
-		l.jump(merge)
-	}
-	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
-	l.setCurrent(merge)
-}
-
 func (l *lowerer) indexAggregateArray(base lowerValue, array *types.Array, index lowerValue, node, indexNode ast.Node) lowerValue {
 	index = l.materialize("aggregate.array.index", index, indexNode)
 	condition := l.pure(resource.RuntimeFunctionAnd, node,
@@ -2372,8 +2337,11 @@ func (l *lowerer) indexAggregateArray(base lowerValue, array *types.Array, index
 		l.pure(resource.RuntimeFunctionLess, node, index.slots[0], ir.Const{Value: float64(array.Len())}))
 	l.guard(node, condition)
 	result := l.newDescriptorCell("aggregate.array.value", array.Elem(), node)
-	if base.aggregateLoad != nil {
-		result = l.newFullAggregateCell("aggregate.array.value", array.Elem(), node)
+	switch element := types.Unalias(l.resolveType(array.Elem())); element.Underlying().(type) {
+	case *types.Struct, *types.Array:
+		if !isContainerType(element) {
+			result = l.newFullAggregateCell("aggregate.array.value", array.Elem(), node)
+		}
 	}
 	merge, invalid := l.newBlock(), l.newBlock()
 	blocks := make([]*ir.Block, len(base.aggregate.fields))
@@ -2391,7 +2359,12 @@ func (l *lowerer) indexAggregateArray(base lowerValue, array *types.Array, index
 	l.setCurrent(invalid)
 	_ = l.builder.MarkUnreachable()
 	l.setCurrent(merge)
-	result.aggregateIndex = &aggregateIndexValue{array: base, index: index}
+	load := aggregatePointerLoadValue{pointer: &finiteVariant[lowerValue]{alternatives: []lowerValue{base}, tag: scalarValue(ir.Const{}, types.Typ[types.Int])}}
+	if base.aggregateLoad != nil {
+		load = *base.aggregateLoad
+	}
+	load.path = append(append([]aggregatePointerPathStep(nil), load.path...), aggregatePointerPathStep{dynamic: index, isDynamic: true})
+	result.aggregateLoad = &load
 	return result
 }
 
@@ -2827,7 +2800,7 @@ func (l *lowerer) endInlineLocalScope(result lowerValue) {
 	locals := l.localScopes[last]
 	l.localScopes = l.localScopes[:last]
 	l.scopeBirths = l.scopeBirths[:last]
-	if len(result.multi) != 0 || result.callable != nil || result.callableArray != nil || result.pointer != nil || result.pointerLoad != nil || result.container != nil || result.containerVariant != nil || result.interface_ != nil || result.entity != nil || result.variadic != nil || result.stream != nil || result.levelGlobal != nil || result.aggregate != nil || result.aggregatePointer != nil || result.aggregateLoad != nil || result.aggregateIndex != nil {
+	if len(result.multi) != 0 || result.callable != nil || result.callableArray != nil || result.pointer != nil || result.pointerLoad != nil || result.container != nil || result.containerVariant != nil || result.interface_ != nil || result.entity != nil || result.variadic != nil || result.stream != nil || result.levelGlobal != nil || result.aggregate != nil || result.aggregatePointer != nil || result.aggregateLoad != nil {
 		return
 	}
 	escaped := map[int]bool{}
@@ -4051,10 +4024,6 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 					base.type_ = pointer.Elem()
 				}
 				value := base
-				var indexedPath []int
-				if base.aggregateIndex != nil {
-					indexedPath = append(indexedPath, base.aggregateIndex.path...)
-				}
 				var loadPath []aggregatePointerPathStep
 				if base.aggregateLoad != nil {
 					loadPath = append(loadPath, base.aggregateLoad.path...)
@@ -4065,13 +4034,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 						return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 					}
 					value = value.aggregate.fields[index]
-					indexedPath = append(indexedPath, index)
 					loadPath = append(loadPath, aggregatePointerPathStep{index: index})
-				}
-				if base.aggregateIndex != nil {
-					indexed := *base.aggregateIndex
-					indexed.path = indexedPath
-					value.aggregateIndex = &indexed
 				}
 				if base.aggregateLoad != nil {
 					load := *base.aggregateLoad
@@ -4202,14 +4165,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 			constantIndex, constantOK := index.slots[0].(ir.Const)
 			if !constantOK {
-				result := l.indexAggregateArray(base, array, index, n, n.Index)
-				if base.aggregateLoad != nil && result.aggregateIndex != nil {
-					load := *base.aggregateLoad
-					load.path = append(append([]aggregatePointerPathStep(nil), load.path...), aggregatePointerPathStep{dynamic: result.aggregateIndex.index, isDynamic: true})
-					result.aggregateIndex = nil
-					result.aggregateLoad = &load
-				}
-				return result
+				return l.indexAggregateArray(base, array, index, n, n.Index)
 			}
 			position := int(constantIndex.Value)
 			if float64(position) != constantIndex.Value || position < 0 || position >= len(base.aggregate.fields) {
@@ -4217,11 +4173,6 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return zeroValue(array.Elem())
 			}
 			result := base.aggregate.fields[position]
-			if base.aggregateIndex != nil {
-				indexed := *base.aggregateIndex
-				indexed.path = append(append([]int(nil), indexed.path...), position)
-				result.aggregateIndex = &indexed
-			}
 			if base.aggregateLoad != nil {
 				load := *base.aggregateLoad
 				load.path = append(append([]aggregatePointerPathStep(nil), load.path...), aggregatePointerPathStep{index: position})
@@ -10550,10 +10501,6 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				l.storeAggregatePointerLoad(destinations[i].aggregateLoad, values[i], lhs)
 				continue
 			}
-			if destinations[i].aggregateIndex != nil {
-				l.storeAggregateIndex(destinations[i].aggregateIndex, values[i], lhs)
-				continue
-			}
 			if destinations[i].interface_ != nil {
 				l.storeInterfaceValue(destinations[i], values[i], lhs)
 				continue
@@ -10588,10 +10535,6 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		}
 		if destinations[i].aggregateLoad != nil {
 			l.storeAggregatePointerLoad(destinations[i].aggregateLoad, values[i], lhs)
-			continue
-		}
-		if destinations[i].aggregateIndex != nil {
-			l.storeAggregateIndex(destinations[i].aggregateIndex, values[i], lhs)
 			continue
 		}
 		if destinations[i].aggregate != nil && values[i].aggregate != nil {
@@ -11100,8 +11043,6 @@ func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerV
 		destination := l.operand(target)
 		if destination.aggregateLoad != nil {
 			l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
-		} else if destination.aggregateIndex != nil {
-			l.storeAggregateIndex(destination.aggregateIndex, value, target)
 		} else if destination.aggregate != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
 			l.storeDescriptor(destination, value, target)
 		} else {
