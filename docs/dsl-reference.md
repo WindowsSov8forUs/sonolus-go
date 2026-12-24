@@ -383,6 +383,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 动态递归、重复递归状态、runtime-created closure、函数值逃逸到 aggregate/interface/storage。
 - 普通运行时 slice/map/string 操作和未登记 builtin。
 - 无法枚举有限 backing/target 集合的动态容器或调用，以及容器 descriptor 向 runtime storage 的逃逸。
+- 循环里先通过指针等使用、后面才让它指向循环体内声明的变量（例如在一轮末尾保存 `&current`，下一轮开头再用）。需要跨轮保留时，把变量声明在循环外。先保存后使用，或者循环结束后才使用，编译器不会报错；但循环体内的变量各轮共用一份存储，读到的是最近一轮的值。
 - callback-local pointer/container/interface descriptor 不能进入 package static、Archetype、replay 或其他未声明的跨 callback storage。LevelMemory/LevelData 的 pointer/interface 字段与 Archetype 的直接 `shared` interface 字段是持久例外：compiler 将 package object pointer lowering 为同一 semantic storage 内的稳定 handle，将 entity-view payload lowering 为 entity index，并与 concrete-type tag 一起保存；不会把 Go descriptor 或 Runtime 堆对象写入 EngineData。Catalog container descriptor 仍不能经 pointer/interface 逃逸。
 
 ## 标准库

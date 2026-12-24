@@ -95,6 +95,10 @@ var jsParityCases = []struct {
 	{"MixedCompound", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 9, 8: 11, 9: 7}},
 	{"PointerIndex", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 2, 7: 9, 8: 10}},
 	{"PointerRebind", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 7, 9: 3}},
+	{"LoopPointers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 4, 9: 7, 10: 33}},
+	{"LoopValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 7, 8: 13, 9: 4, 10: 7}},
+	{"LoopReturns", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 13, 7: 16}},
+	{"LoopSort", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 1}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

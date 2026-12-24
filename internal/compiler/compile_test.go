@@ -1876,3 +1876,10 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidlooptarget")
+	if err == nil || !strings.Contains(err.Error(), "declare that variable outside the loop") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

@@ -1055,3 +1055,110 @@ func (*PointerRebind) UpdateSequential() {
 	Mem.O2 = a.follow(&b)
 	Mem.O3 = a.X
 }
+
+type LoopPointers struct {
+	play.Archetype `archetype:"name=LoopPointers"`
+}
+
+func (*LoopPointers) UpdateSequential() {
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	p := &a
+	for i := 0; i < 3; i++ {
+		p.X += 1
+		p = &b
+	}
+	Mem.O0, Mem.O1 = a.X, b.X
+	c, d := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	q := &c
+	for range 3 {
+		q.X += 1
+		q = &d
+	}
+	Mem.O2, Mem.O3 = c.X, d.X
+	// A pointer to an element keeps its index when the index changes.
+	list := [3]plainPart{{1}, {2}, {3}}
+	last := &list[0]
+	for i := range 3 {
+		last.X += 10
+		last = &list[i]
+	}
+	Mem.O4 = list[0].X + list[1].X
+}
+
+type counter interface{ inc() float64 }
+
+type LoopValues struct {
+	play.Archetype `archetype:"name=LoopValues"`
+}
+
+func (*LoopValues) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	var value counter = &a
+	call := a.inc
+	for range 2 {
+		value.inc()
+		call()
+		value = &b
+		call = b.inc
+	}
+	Mem.O0, Mem.O1 = a.X, b.X
+	first, second := sonolus.NewVarArray[float64](2), sonolus.NewVarArray[float64](2)
+	first.Append(Mem.A0)
+	second.Append(Mem.A1)
+	list, sum := first, 0.0
+	for range 3 {
+		sum += list.Get(0)
+		list = second
+	}
+	Mem.O2 = sum
+	c, d := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	p, i := &c, 0
+again:
+	p.X += 1
+	p = &d
+	if i++; i < 3 {
+		goto again
+	}
+	Mem.O3, Mem.O4 = c.X, d.X
+}
+
+type LoopReturns struct {
+	play.Archetype `archetype:"name=LoopReturns"`
+}
+
+func (*LoopReturns) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	last := func() func() float64 {
+		p := &a
+		for i := range 3 {
+			if i == 2 {
+				return p.inc
+			}
+			p.X += 10
+			p = &b
+		}
+		return a.inc
+	}()
+	last()
+	Mem.O0, Mem.O1 = a.X, b.X
+}
+
+type LoopSort struct {
+	play.Archetype `archetype:"name=LoopSort"`
+}
+
+func (*LoopSort) UpdateSequential() {
+	list := sonolus.NewVarArray[float64](3)
+	list.Append(3)
+	list.Append(2)
+	list.Append(1)
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	p := &a
+	list.SortFunc(func(x, y float64) bool {
+		p.X += 1
+		p = &b
+		return x < y
+	})
+	// Only the first comparison sees a; how many follow is up to the sort.
+	Mem.O0, Mem.O1, Mem.O2 = a.X, min(b.X-Mem.A1, 1), list.Get(0)
+}

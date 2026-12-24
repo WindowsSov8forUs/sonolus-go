@@ -219,6 +219,40 @@ func (b *Builder) Position() (block, at int) {
 	return b.current.ID, len(b.current.Instructions)
 }
 
+// Checkpoint is a position the builder can return to.
+type Checkpoint struct {
+	block        *Block
+	instructions int
+	terminator   Terminator
+	open         []*Block
+	blocks, errs int
+}
+
+// Checkpoint records the current position. open lists the other blocks that are
+// still empty and may be filled before a Rewind.
+func (b *Builder) Checkpoint(open []*Block) Checkpoint {
+	return Checkpoint{
+		block: b.current, instructions: len(b.current.Instructions), terminator: b.current.Terminator,
+		open: open, blocks: len(b.function.Blocks), errs: len(b.errs),
+	}
+}
+
+// Rewind drops everything built since the checkpoint except local slots.
+func (b *Builder) Rewind(point Checkpoint) {
+	b.current = point.block
+	b.current.Instructions = b.current.Instructions[:point.instructions:point.instructions]
+	b.current.Terminator = point.terminator
+	for _, block := range point.open {
+		block.Instructions, block.Terminator = nil, nil
+	}
+	b.function.Blocks = b.function.Blocks[:point.blocks:point.blocks]
+	b.nextBlock = point.blocks
+	b.errs = b.errs[:point.errs]
+}
+
+// TruncateLocals drops the locals from id on, which must be unused.
+func (b *Builder) TruncateLocals(id int) { b.function.Locals = b.function.Locals[:id] }
+
 func (b *Builder) Switch(value Expr, cases []SwitchCase, defaultBlock *Block) error {
 	if err := validateExpr(value, b.function); err != nil {
 		return b.fail("invalid switch value: %v", err)
