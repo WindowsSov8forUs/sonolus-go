@@ -1315,6 +1315,7 @@ type lowerFrame struct {
 	mutableCallables map[types.Object]bool
 	mutableValues    map[types.Object]bool
 	reboundValues    map[types.Object]bool
+	checkedAsserts   map[ast.Expr]assertionCheck
 	addressedValues  map[types.Object]bool
 	valueReads       map[types.Object]int
 	result           lowerValue
@@ -1519,6 +1520,7 @@ func (l *lowerer) prepareCallableMutability(frame *lowerFrame, body *ast.BlockSt
 func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockStmt) {
 	frame.mutableValues = map[types.Object]bool{}
 	frame.reboundValues = map[types.Object]bool{}
+	frame.checkedAsserts = checkedAssertions(frame.pkg, body)
 	frame.addressedValues = map[types.Object]bool{}
 	frame.valueReads = map[types.Object]int{}
 	markMutable := func(expr ast.Expr) {
@@ -1573,6 +1575,105 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 		}
 		return true
 	})
+}
+
+// assertionCheck tells what follows a "v, ok := x.(T)".
+type assertionCheck int
+
+const (
+	assertionUnchecked assertionCheck = iota
+	// assertionGuarded: v is out of reach after a failure.
+	assertionGuarded
+	// assertionAsserted: the program asserts ok. Without runtime checks a failure
+	// goes on, and the first use of v has to stop the callback.
+	assertionAsserted
+)
+
+// checkedAssertions finds the "v, ok := x.(T)" that are the head of "if …; ok",
+// or whose next statement leaves unless ok holds or asserts it.
+func checkedAssertions(pkg *packages.Package, body *ast.BlockStmt) map[ast.Expr]assertionCheck {
+	checked := map[ast.Expr]assertionCheck{}
+	assertion := func(statement ast.Stmt) (*ast.TypeAssertExpr, types.Object, types.Object) {
+		assign, ok := statement.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+			return nil, nil, nil
+		}
+		expr, ok := assign.Rhs[0].(*ast.TypeAssertExpr)
+		if !ok {
+			return nil, nil, nil
+		}
+		return expr, pkg.TypesInfo.Defs[assign.Lhs[0].(*ast.Ident)], pkg.TypesInfo.ObjectOf(assign.Lhs[1].(*ast.Ident))
+	}
+	var implies func(condition ast.Expr, ok types.Object, want bool) bool
+	implies = func(condition ast.Expr, ok types.Object, want bool) bool {
+		switch condition := condition.(type) {
+		case *ast.ParenExpr:
+			return implies(condition.X, ok, want)
+		case *ast.Ident:
+			return want && pkg.TypesInfo.Uses[condition] == ok
+		case *ast.UnaryExpr:
+			return condition.Op == token.NOT && implies(condition.X, ok, !want)
+		case *ast.BinaryExpr:
+			// "a && b" holds only if both do, "a || b" fails only if both do. The
+			// right side is evaluated once the left one is settled.
+			return condition.Op == token.LAND && want && implies(condition.X, ok, want) ||
+				condition.Op == token.LOR && !want && implies(condition.X, ok, want)
+		}
+		return false
+	}
+	uses := func(node ast.Node, object types.Object) bool {
+		found := false
+		ast.Inspect(node, func(node ast.Node) bool {
+			identifier, ok := node.(*ast.Ident)
+			found = found || ok && pkg.TypesInfo.Uses[identifier] == object
+			return !found
+		})
+		return found
+	}
+	leaves := func(block *ast.BlockStmt) bool {
+		if len(block.List) == 0 {
+			return false
+		}
+		switch last := block.List[len(block.List)-1].(type) {
+		case *ast.ReturnStmt:
+			return true
+		case *ast.BranchStmt:
+			return last.Tok == token.BREAK || last.Tok == token.CONTINUE
+		}
+		return false
+	}
+	scan := func(statements []ast.Stmt) {
+		for index := 0; index+1 < len(statements); index++ {
+			expr, value, ok := assertion(statements[index])
+			if value == nil || ok == nil {
+				continue
+			}
+			switch next := statements[index+1].(type) {
+			case *ast.ExprStmt:
+				if call, asserts := calledFunction(pkg, next.X, "Assert"); asserts && implies(call.Args[0], ok, true) {
+					checked[expr] = assertionAsserted
+				}
+			case *ast.IfStmt:
+				if next.Init == nil && next.Else == nil && implies(next.Cond, ok, false) && leaves(next.Body) && !uses(next.Body, value) {
+					checked[expr] = assertionGuarded
+				}
+			}
+		}
+	}
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.BlockStmt:
+			scan(node.List)
+		case *ast.CaseClause:
+			scan(node.Body)
+		case *ast.IfStmt:
+			if expr, value, ok := assertion(node.Init); value != nil && ok != nil && implies(node.Cond, ok, true) && (node.Else == nil || !uses(node.Else, value)) {
+				checked[expr] = assertionGuarded
+			}
+		}
+		return true
+	})
+	return checked
 }
 
 func assignedRootIdentifier(expr ast.Expr) *ast.Ident {
@@ -4357,7 +4458,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		value := l.expr(n.X)
 		target := l.resolveType(l.pkg.TypesInfo.TypeOf(n.Type))
 		if value.interface_ != nil {
-			result, ok := l.interfaceAssertion(n, value, target, false)
+			result, ok := l.interfaceAssertion(n, value, target, false, assertionUnchecked)
 			_ = ok
 			return result
 		}
@@ -4373,7 +4474,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	return zeroValue(l.pkg.TypesInfo.TypeOf(expr))
 }
 
-func (l *lowerer) interfaceAssertion(node ast.Node, value lowerValue, target types.Type, commaOK bool) (lowerValue, lowerValue) {
+func (l *lowerer) interfaceAssertion(node ast.Node, value lowerValue, target types.Type, commaOK bool, check assertionCheck) (lowerValue, lowerValue) {
 	variant := value.interface_
 	result := l.newDescriptorCell("interface.assert.value", target, node)
 	ok := l.allocZeroed("interface.assert.ok", types.Typ[types.Bool], node)
@@ -4387,6 +4488,18 @@ func (l *lowerer) interfaceAssertion(node ast.Node, value lowerValue, target typ
 	}
 	if !commaOK {
 		l.guardWith(node, matches, "static interface type assertion failed", true)
+	}
+	if commaOK && check != assertionAsserted && (result.pointer != nil || result.aggregatePointer != nil) {
+		switch {
+		case check == assertionUnchecked || !slices.Contains(matching, true):
+			l.storeDescriptor(result, lowerValue{type_: target, nilPointer: true}, node)
+		// Nothing reads the result after a failure. Any of its targets will do,
+		// and nil would add a case to every later use.
+		case result.pointer != nil:
+			l.store(result.pointer.tag, scalarValue(ir.Const{}, types.Typ[types.Int]), node)
+		default:
+			l.store(result.aggregatePointer.tag, scalarValue(ir.Const{}, types.Typ[types.Int]), node)
+		}
 	}
 	merge, invalid := l.newBlock(), l.newBlock()
 	blocks := make([]*ir.Block, len(variant.targets(l, node)))
@@ -4405,7 +4518,7 @@ func (l *lowerer) interfaceAssertion(node ast.Node, value lowerValue, target typ
 		l.jump(merge)
 	}
 	l.setCurrent(invalid)
-	if variant.persistent && commaOK {
+	if commaOK {
 		l.jump(merge)
 	} else {
 		_ = l.builder.MarkUnreachable()
@@ -10390,7 +10503,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			source := l.expr(assertion.X)
 			target := l.resolveType(l.pkg.TypesInfo.TypeOf(assertion.Type))
 			if source.interface_ != nil {
-				value, present := l.interfaceAssertion(assertion, source, target, true)
+				value, present := l.interfaceAssertion(assertion, source, target, true, l.frames[len(l.frames)-1].checkedAsserts[assertion])
 				values = []lowerValue{l.materialize("assignment.rhs", value, assertion), present}
 			} else {
 				matches := source.type_ != nil && target != nil && (types.AssignableTo(source.type_, target) || types.Identical(source.type_, target))

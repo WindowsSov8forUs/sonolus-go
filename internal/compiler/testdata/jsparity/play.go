@@ -1381,3 +1381,39 @@ func (*LoopEnds) UpdateSequential() {
 	}
 	Mem.O3 = next.X
 }
+
+type steppedField struct{ Step, X float64 }
+
+func (v *steppedField) inc() float64 { v.X += v.Step; return v.X }
+
+type AssertionFails struct {
+	play.Archetype `archetype:"name=AssertionFails"`
+}
+
+func (*AssertionFails) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, steppedField{1, Mem.A1}
+	var value counter = &a
+	if stepped, ok := value.(*steppedField); ok {
+		stepped.X += 10
+	}
+	Mem.O0 = value.inc()
+	stepped, ok := value.(*steppedField)
+	if stepped == nil && !ok {
+		Mem.O1 = 1
+	}
+	value = &b
+	if stepped, ok := value.(*steppedField); ok {
+		stepped.inc()
+	}
+	Mem.O2 = b.X
+	Mem.O3 = 0
+	for i := range 3 {
+		if i == 1 {
+			value = &a
+		}
+		if _, ok := value.(*linkedField); !ok {
+			continue
+		}
+		Mem.O3 += 1
+	}
+}
