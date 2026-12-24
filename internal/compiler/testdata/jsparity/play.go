@@ -1038,3 +1038,20 @@ func (*PointerIndex) UpdateSequential() {
 	Mem.O1 = pt()[1].X
 	Mem.O2 = pt()[i].inc()
 }
+
+func (v *linkedField) follow(other *linkedField) float64 { v = other; v.X += 1; return v.X }
+
+type PointerRebind struct {
+	play.Archetype `archetype:"name=PointerRebind"`
+}
+
+func (*PointerRebind) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	q := &a
+	q = &b
+	q.X += 1
+	Mem.O0 = a.X
+	Mem.O1 = b.X
+	Mem.O2 = a.follow(&b)
+	Mem.O3 = a.X
+}

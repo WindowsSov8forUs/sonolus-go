@@ -9441,7 +9441,11 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		} else {
 			receiver := args[arg].value
 			receiver.type_ = l.resolveType(sourceSig.Recv().Type())
-			frame.vars[sourceSig.Recv()] = receiver
+			if frame.reboundValues[sourceSig.Recv()] && isPointerType(receiver.type_) {
+				l.bindParameter(sourceSig.Recv(), receiver, sourceSig.Recv().Name(), n)
+			} else {
+				frame.vars[sourceSig.Recv()] = receiver
+			}
 		}
 		arg++
 	}
@@ -11210,6 +11214,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	l.prepareGotoTargets(frame, decl.Body)
 	l.prepareDeferredCalls(frame, decl.Body)
 	l.prepareCallableMutability(frame, decl.Body)
+	l.prepareValueParameterUsage(frame, decl.Body)
 	l.frames = append(l.frames, frame)
 	if sig.Recv() != nil {
 		recv := l.alloc("receiver", sig.Recv().Type())
