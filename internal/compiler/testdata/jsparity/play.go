@@ -1695,3 +1695,27 @@ func (*TypeSwitchCopies) UpdateSequential() {
 		Mem.O4 = current.X
 	}
 }
+
+type RangePointers struct {
+	play.Archetype `archetype:"name=RangePointers"`
+}
+
+func (*RangePointers) UpdateSequential() {
+	first, second := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	links := [2]*linkedField{&first, &second}
+	for index, link := range links {
+		links[1] = &first
+		link.X += float64(index + 1)
+	}
+	var last *linkedField
+	for _, last = range links {
+		last.X += 1
+	}
+	last.X += 2
+	Mem.O0, Mem.O1 = first.X, second.X
+	sum := 0.0
+	for _, value := range [2]counter{&second, &first} {
+		sum += value.inc()
+	}
+	Mem.O2 = sum
+}

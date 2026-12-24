@@ -11443,6 +11443,14 @@ func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerV
 		l.bindCallable(object, value.callable)
 		return
 	}
+	if value.interface_ != nil {
+		l.bind(object, l.materializeVar(identifier.Name+".interface", value, identifier))
+		return
+	}
+	if isAggregatePointerValue(value) {
+		l.bind(object, l.copyAggregatePointerValue(identifier.Name, value, identifier))
+		return
+	}
 	if value.aggregate != nil {
 		l.bind(object, l.copyAggregateVar(identifier.Name, value, identifier))
 		return
