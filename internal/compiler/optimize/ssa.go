@@ -203,6 +203,7 @@ func eligibleScalarLocals(function *ir.Function) map[int]bool {
 				inspectExprPlaces(v.Value, inspectPlace)
 			}
 		}
+		visitTerminator(b.Terminator, func(value ir.Expr) { inspectExprPlaces(value, inspectPlace) })
 	}
 	return result
 }

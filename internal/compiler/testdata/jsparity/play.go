@@ -1831,3 +1831,26 @@ func (*LoopVariables) UpdateSequential() {
 	}
 	Mem.O4 = float64(*index)
 }
+
+type ContainerSearch struct {
+	play.Archetype `archetype:"name=ContainerSearch"`
+}
+
+func (*ContainerSearch) UpdateSequential() {
+	list := sonolus.NewVarArray[float64](4)
+	list.Append(3)
+	list.Append(5)
+	list.Append(5)
+	if list.Contains(Mem.A1) && !list.Contains(4) {
+		Mem.O0 = 1
+	}
+	Mem.O1, Mem.O2, Mem.O3 = float64(list.Index(Mem.A1)), float64(list.Index(4)), float64(list.LastIndex(Mem.A1))
+	values, at := [3]float64{3, 5, 7}, 0
+	for at < 3 {
+		if values[at] > Mem.A1 {
+			break
+		}
+		at++
+	}
+	Mem.O4 = float64(at) + 5
+}

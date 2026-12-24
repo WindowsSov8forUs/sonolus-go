@@ -16,7 +16,8 @@ import (
 // @sonolus/sonolus.js@9.7.5 with sonolus.js-compiler@1.8.5 (9840015) builds for
 // the same callback, except RangeFuncReturn which checks Go-only range-over-func
 // loop returns, and the cases from PointerRebind on, which check Go pointers and
-// have no sonolus.js counterpart. Slots follow levelMemory in testdata/jsparity; output slots 6..10
+// have no sonolus.js counterpart. Those from ContainerSearch on check containers
+// against their documented behavior. Slots follow levelMemory in testdata/jsparity; output slots 6..10
 // are pre-filled with 999.
 var jsParityCases = []struct {
 	archetype string
@@ -121,6 +122,7 @@ var jsParityCases = []struct {
 	{"PointerReads", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 5}},
 	{"VariadicPointers", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 15, 7: 5, 8: 15, 9: 16}},
 	{"LoopVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 6, 9: 17, 10: 4}},
+	{"ContainerSearch", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 1, 8: -1, 9: 2, 10: 7}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
