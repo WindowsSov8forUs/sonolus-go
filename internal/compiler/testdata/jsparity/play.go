@@ -1624,3 +1624,43 @@ func (*AssignmentOrder) UpdateSequential() {
 	owners[0], owners[1] = owners[1], owners[0]
 	Mem.O4 = owners[0].Count*100 + left.Count*10 + right.Count
 }
+
+type TypeSwitchNil struct {
+	play.Archetype `archetype:"name=TypeSwitchNil"`
+}
+
+func (*TypeSwitchNil) UpdateSequential() {
+	first := linkedField{Mem.A0, nil}
+	Mem.O0 = 0
+	var value counter
+	for i := range 3 {
+		if i == 1 {
+			value = &first
+		}
+		switch link := value.(type) {
+		case *linkedField:
+			Mem.O1 = link.inc()
+			value = nil
+		case nil:
+			Mem.O0 += 1
+		}
+	}
+	Pointers.Counter = nil
+	switch Pointers.Counter.(type) {
+	case nil:
+		Mem.O2 = 1
+	default:
+		Mem.O2 = 2
+	}
+	switch value.(type) {
+	case *linkedField:
+		Mem.O3 = 1
+	default:
+		Mem.O3 = 2
+	}
+	switch value.(type) {
+	case *linkedField:
+		Mem.O4 = 0
+	}
+	Mem.O4 = 1
+}

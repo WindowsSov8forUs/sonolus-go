@@ -10240,33 +10240,21 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 			cases[index] = ir.SwitchCase{Value: float64(index), Target: blocks[index].ID}
 		}
 		_ = l.builder.Switch(variant.tag.slots[0], cases, invalid)
-		for index, alternative := range variant.alternatives {
-			l.setCurrent(blocks[index])
-			var selected, fallback *ast.CaseClause
+		run := func(value lowerValue, matches func(ast.Expr) bool) {
+			var selected *ast.CaseClause
 			for _, item := range statement.Body.List {
 				clause := item.(*ast.CaseClause)
-				if len(clause.List) == 0 {
-					fallback = clause
-					continue
-				}
-				for _, expression := range clause.List {
-					target := l.resolveType(l.pkg.TypesInfo.TypeOf(expression))
-					if target != nil && (types.AssignableTo(alternative.type_, target) || types.Identical(alternative.type_, target)) {
-						selected = clause
-						break
-					}
-				}
-				if selected != nil {
+				if slices.ContainsFunc(clause.List, matches) {
+					selected = clause
 					break
 				}
-			}
-			if selected == nil {
-				selected = fallback
+				if len(clause.List) == 0 {
+					selected = clause
+				}
 			}
 			if selected != nil {
-				frame := l.frames[len(l.frames)-1]
 				if implicit := l.pkg.TypesInfo.Implicits[selected]; implicit != nil {
-					frame.vars[implicit] = alternative
+					l.frames[len(l.frames)-1].vars[implicit] = value
 				}
 				l.breaks = append(l.breaks, exit)
 				l.dynamic(func() { l.stmts(selected.Body) })
@@ -10274,29 +10262,15 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 			}
 			l.jump(exit)
 		}
-		l.setCurrent(invalid)
-		if variant.persistent {
-			var fallback *ast.CaseClause
-			for _, item := range statement.Body.List {
-				clause := item.(*ast.CaseClause)
-				if len(clause.List) == 0 {
-					fallback = clause
-					break
-				}
-			}
-			if fallback != nil {
-				frame := l.frames[len(l.frames)-1]
-				if implicit := l.pkg.TypesInfo.Implicits[fallback]; implicit != nil {
-					frame.vars[implicit] = value
-				}
-				l.breaks = append(l.breaks, exit)
-				l.dynamic(func() { l.stmts(fallback.Body) })
-				l.breaks = l.breaks[:len(l.breaks)-1]
-			}
-			l.jump(exit)
-		} else {
-			_ = l.builder.MarkUnreachable()
+		for index, alternative := range variant.alternatives {
+			l.setCurrent(blocks[index])
+			run(alternative, func(expression ast.Expr) bool {
+				target := l.resolveType(l.pkg.TypesInfo.TypeOf(expression))
+				return target != nil && (types.AssignableTo(alternative.type_, target) || types.Identical(alternative.type_, target))
+			})
 		}
+		l.setCurrent(invalid)
+		run(value, func(expression ast.Expr) bool { return l.pkg.TypesInfo.Types[expression].IsNil() })
 		l.setCurrent(exit)
 		return
 	}
