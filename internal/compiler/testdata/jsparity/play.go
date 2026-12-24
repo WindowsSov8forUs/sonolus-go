@@ -82,6 +82,19 @@ func (*FoldMod) UpdateSequential() {
 	Mem.O3 = native.Mod(17.5)
 }
 
+type FoldSignUnlerp struct {
+	play.Archetype `archetype:"name=FoldSignUnlerp"`
+}
+
+func (*FoldSignUnlerp) UpdateSequential() {
+	x := Mem.A1 / Mem.N0
+	Mem.O0 = (native.Sign(-3) + 1) * x
+	Mem.O1 = native.Sign(0) * x
+	Mem.O2 = (native.Unlerp(0, 2, 2) - 1) * x
+	Mem.O3 = (native.UnlerpClamped(0, 2, 9) - 1) * x
+	Mem.O4 = native.UnlerpClamped(0, 2, -9) * x
+}
+
 type F8LiteralZero struct {
 	play.Archetype `archetype:"name=F8LiteralZero"`
 }

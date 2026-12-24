@@ -30,6 +30,7 @@ var jsParityCases = []struct {
 	{"ZeroMinus", nil, map[int]float64{6: math.Inf(1)}},
 	{"FoldLerpRemap", nil, map[int]float64{6: 0.1, 7: 0.27999999999999997, 8: 0.1, 9: 0.3, 10: 0.3, 4: 20, 5: 10}},
 	{"FoldMod", nil, map[int]float64{6: 0.19999999999999962, 7: 0.1999999999999999, 8: 2, 9: 17.5}},
+	{"FoldSignUnlerp", nil, map[int]float64{6: 0, 7: 0, 8: 0, 9: 0, 10: 0}},
 	{"F8LiteralZero", nil, map[int]float64{6: 0}},
 	{"F8ExprZero", nil, map[int]float64{6: math.NaN()}},
 	{"IfElseBothZero", nil, map[int]float64{6: 0}},

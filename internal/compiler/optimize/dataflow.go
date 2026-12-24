@@ -731,6 +731,8 @@ func evaluateRuntimeJS(op resource.RuntimeFunction, a []float64) (float64, bool)
 		switch op {
 		case resource.RuntimeFunctionAbs:
 			result, ok = math.Abs(a[0]), true
+		case resource.RuntimeFunctionSign:
+			result, ok = jsSign(a[0]), true
 		case resource.RuntimeFunctionFloor:
 			result, ok = math.Floor(a[0]), true
 		case resource.RuntimeFunctionCeil:
@@ -827,6 +829,10 @@ func evaluateRuntimeJS(op resource.RuntimeFunction, a []float64) (float64, bool)
 			result, ok = jsLerp(a[0], a[1], a[2]), true
 		case resource.RuntimeFunctionLerpClamped:
 			result, ok = jsLerp(a[0], a[1], jsClamp(a[2], 0, 1)), true
+		case resource.RuntimeFunctionUnlerp:
+			result, ok = jsUnlerp(a[0], a[1], a[2]), true
+		case resource.RuntimeFunctionUnlerpClamped:
+			result, ok = jsClamp(jsUnlerp(a[0], a[1], a[2]), 0, 1), true
 		}
 	}
 	if len(a) == 5 {
@@ -856,6 +862,16 @@ func jsClamp(x, lo, hi float64) float64 { return math.Max(lo, math.Min(hi, x)) }
 // keeping both intermediate multiplications rounded like JavaScript.
 func jsLerp(x, y, s float64) float64     { return float64(x*(1-s)) + float64(y*s) }
 func jsUnlerp(lo, hi, x float64) float64 { return (x - lo) / (hi - lo) }
+
+func jsSign(value float64) float64 {
+	switch {
+	case value > 0:
+		return 1
+	case value < 0:
+		return -1
+	}
+	return value
+}
 
 func sonolusRound(value float64) float64 {
 	if math.IsNaN(value) || math.IsInf(value, 0) || value == 0 {
