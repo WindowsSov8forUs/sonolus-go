@@ -383,6 +383,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 动态递归、重复递归状态、runtime-created closure、函数值逃逸到 aggregate/interface/storage。
 - 普通运行时 slice/map/string 操作和未登记 builtin。
 - 无法枚举有限 backing/target 集合的动态容器或调用，以及容器 descriptor 向 runtime storage 的逃逸。
+- `VarArray`、`ArrayMap`、`ArraySet` 的元素或 key 里含有 pointer、interface 或另一个容器。请改存值、数组下标或 `EntityRef`；`EntityRef.Get()` 得到的 view 保存的是实体编号，可以放进容器。
 - 通过指针、接口或闭包使用前面某一轮的循环体内变量，而编译器不能确定它还没有被后面一轮覆盖。循环体内的变量和 `for` 语句声明的变量各轮共用一份存储，例如只在满足条件时保存 `&current`、循环结束后再用，或者一轮末尾保存、下一轮开头再用，都会报编译错误。需要跨轮保留时，复制变量的值，或者把变量声明在循环外。能确定不会覆盖时可以这样写：每一轮都重新保存；保存后马上 `break`；循环条件检查局部变量里的标志或 `best == nil`。
 - 关卡内存等持久存储里含有指向自身类型指针的结构体（例如 `type Item struct { Next *Item }`）。局部变量可以用这种结构体。
 - callback-local pointer/container/interface descriptor 不能进入 package static、Archetype、replay 或其他未声明的跨 callback storage。LevelMemory/LevelData 的 pointer/interface 字段与 Archetype 的直接 `shared` interface 字段是持久例外：compiler 将 package object pointer lowering 为同一 semantic storage 内的稳定 handle，将 entity-view payload lowering 为 entity index，并与 concrete-type tag 一起保存；不会把 Go descriptor 或 Runtime 堆对象写入 EngineData。Catalog container descriptor 仍不能经 pointer/interface 逃逸。

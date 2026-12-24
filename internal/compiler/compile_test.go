@@ -1447,6 +1447,13 @@ func TestContainerFieldRequiresCapacity(t *testing.T) {
 	}
 }
 
+func TestContainersRejectPointersInterfacesAndContainers(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidcontainerelement")
+	if err == nil || strings.Count(err.Error(), "container element type") != 7 || strings.Count(err.Error(), "\n") != 6 {
+		t.Fatalf("want 7 errors and no others, got: %v", err)
+	}
+}
+
 func TestSpawnRejectsUndeclaredArchetype(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidspawn")
 	if err == nil || !strings.Contains(err.Error(), "is not an archetype declared in play mode") {

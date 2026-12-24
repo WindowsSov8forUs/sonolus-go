@@ -6696,6 +6696,13 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 	return result
 }
 
+// elementHasDescriptor reports whether a container key or element of type t has
+// a pointer, interface, or container. Container slots cannot hold these. Views
+// from EntityRef.Get are entity indexes, so they are fine.
+func (l *lowerer) elementHasDescriptor(t types.Type) bool {
+	return t != nil && l.containsAggregateDescriptor(types.NewArray(t, 1))
+}
+
 func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerValue) lowerValue {
 	if strings.HasSuffix(operation, ".new") {
 		if len(args) != 1 || len(args[0].slots) != 1 {
@@ -6713,6 +6720,11 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		if !ok {
 			l.errorAt(n, "invalid container result type %s", resultType)
 			return lowerValue{}
+		}
+		for _, held := range []types.Type{key, element} {
+			if l.elementHasDescriptor(held) {
+				l.errorAt(n, "container element type %s has a pointer, interface, or container; store values, an array index, or an EntityRef instead", held)
+			}
 		}
 		keySize := 0
 		if key != nil {
@@ -6747,6 +6759,10 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		return lowerValue{}
 	}
 	receiver, c := args[0], args[0].container
+	if l.elementHasDescriptor(c.key) || l.elementHasDescriptor(c.element) {
+		// The constructor has reported it.
+		return l.zeroRuntimeValue(l.pkg.TypesInfo.TypeOf(n))
+	}
 	size := receiver.slots[0]
 	scalar := func(expr ir.Expr, t types.Type) lowerValue { return lowerValue{type_: t, slots: []ir.Expr{expr}} }
 	indexInRange := func(index ir.Expr, allowEnd bool) ir.Expr {
