@@ -1837,22 +1837,29 @@ func (l *lowerer) dynamic(fn func()) {
 	fn()
 }
 
-func irTypeOf(t types.Type) ir.Type {
+func irTypeOf(t types.Type) ir.Type { return irTypeWithin(t, nil) }
+
+// irTypeWithin lays out t; enclosing lists the types it is a part of. A pointer
+// back to one of them is one slot.
+func irTypeWithin(t types.Type, enclosing []types.Type) ir.Type {
 	if t == nil {
 		return ir.Type{Name: "void"}
 	}
 	t = types.Unalias(t)
 	if named, ok := namedType(t); ok && (typeID(named) == rootID("Stream") || typeID(named) == rootID("StreamData")) && named.TypeArgs().Len() == 1 {
-		value := irTypeOf(named.TypeArgs().At(0))
+		value := irTypeWithin(named.TypeArgs().At(0), enclosing)
 		return ir.Type{Name: t.String(), Slots: value.Slots, Fields: value.Fields}
 	}
 	if pointer, ok := t.(*types.Pointer); ok {
-		return irTypeOf(pointer.Elem())
+		if slices.ContainsFunc(enclosing, func(outer types.Type) bool { return types.Identical(outer, pointer.Elem()) }) {
+			return ir.Type{Name: t.String(), Slots: 1}
+		}
+		return irTypeWithin(pointer.Elem(), enclosing)
 	}
 	if tuple, ok := t.(*types.Tuple); ok {
 		out := ir.Type{Name: t.String()}
 		for i := 0; i < tuple.Len(); i++ {
-			item := irTypeOf(tuple.At(i).Type())
+			item := irTypeWithin(tuple.At(i).Type(), enclosing)
 			out.Fields = append(out.Fields, ir.Field{Name: tuple.At(i).Name(), Offset: out.Slots, Type: item})
 			out.Slots += item.Slots
 		}
@@ -1862,7 +1869,7 @@ func irTypeOf(t types.Type) ir.Type {
 		return ir.Type{Name: basic.Name(), Slots: 1}
 	}
 	if array, ok := t.Underlying().(*types.Array); ok {
-		e := irTypeOf(array.Elem())
+		e := irTypeWithin(array.Elem(), enclosing)
 		return ir.Type{Name: t.String(), Slots: int(array.Len()) * e.Slots}
 	}
 	if st, ok := t.Underlying().(*types.Struct); ok {
@@ -1871,7 +1878,7 @@ func irTypeOf(t types.Type) ir.Type {
 		}
 		out := ir.Type{Name: t.String()}
 		for i := 0; i < st.NumFields(); i++ {
-			ft := irTypeOf(st.Field(i).Type())
+			ft := irTypeWithin(st.Field(i).Type(), append(slices.Clip(enclosing), t))
 			out.Fields = append(out.Fields, ir.Field{Name: st.Field(i).Name(), Offset: out.Slots, Type: ft})
 			out.Slots += ft.Slots
 		}

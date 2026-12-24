@@ -1885,3 +1885,10 @@ func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
 		}
 	}
 }
+
+func TestLevelMemoryRejectsPointersToTheirOwnType(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidselfpointer")
+	if err == nil || !strings.Contains(err.Error(), "contains a pointer to itself") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

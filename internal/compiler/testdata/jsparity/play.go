@@ -1475,3 +1475,23 @@ func (*LevelPointerCopies) UpdateSequential() {
 	}
 	Mem.O3, Mem.O4 = Pointers.Head.X, Pointers.Tail.X
 }
+
+type chained struct {
+	X    float64
+	Next *chained
+}
+
+type SelfPointer struct {
+	play.Archetype `archetype:"name=SelfPointer"`
+}
+
+func (*SelfPointer) UpdateSequential() {
+	last := chained{Mem.A1, nil}
+	first := chained{Mem.A0, &last}
+	sum := 0.0
+	for item := &first; item != nil; item = item.Next {
+		sum += item.X
+		item.X += 1
+	}
+	Mem.O0, Mem.O1, Mem.O2 = sum, first.X, last.X
+}
