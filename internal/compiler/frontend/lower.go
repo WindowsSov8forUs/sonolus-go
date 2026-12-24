@@ -693,7 +693,7 @@ func (l *lowerer) mergePointerValue(destination lowerValue, source lowerValue, n
 	}
 	if destination.pointer == nil {
 		variant := newFiniteVariant[[]ir.Place](l, "pointer.variant", node)
-		index, ok := variant.include(l, append([]ir.Place(nil), destination.places...), samePlaces)
+		index, ok := variant.include(l, slices.Clone(destination.places), samePlaces)
 		if !ok {
 			l.errorAt(node, "finite pointer variant exceeds 256 alternatives")
 			return destination
@@ -712,7 +712,7 @@ func (l *lowerer) mergePointerValue(destination lowerValue, source lowerValue, n
 				return index
 			}
 		}
-		index, ok := destination.pointer.include(l, append([]ir.Place(nil), places...), samePlaces)
+		index, ok := destination.pointer.include(l, slices.Clone(places), samePlaces)
 		if !ok {
 			l.errorAt(node, "finite pointer variant exceeds 256 alternatives")
 		}
@@ -2540,6 +2540,9 @@ func (l *lowerer) addressAggregatePointerPath(value lowerValue, path []aggregate
 			l.errorAt(node, "address operand is not representable as a DSL place")
 			return zeroValue(pointerType)
 		}
+		if value.places == nil {
+			value.places = []ir.Place{}
+		}
 		value.type_ = pointerType
 		return l.freezePointerValue(value, node)
 	}
@@ -3401,7 +3404,7 @@ func isInterfaceType(t types.Type) bool {
 }
 
 func isStaticPointer(value lowerValue) bool {
-	return value.entity == nil && (value.nilPointer || isPointerType(value.type_) && (value.persistentPointer != nil || value.aggregate != nil || value.aggregatePointer != nil || value.pointer != nil || len(value.places) != 0 && len(value.places) == len(value.slots)))
+	return value.entity == nil && (value.nilPointer || isPointerType(value.type_) && (value.persistentPointer != nil || value.aggregate != nil || value.aggregatePointer != nil || value.pointer != nil || value.places != nil && len(value.places) == len(value.slots)))
 }
 
 func samePlace(left, right ir.Place) bool {
@@ -3417,7 +3420,7 @@ func samePlace(left, right ir.Place) bool {
 }
 
 func samePlaces(left, right []ir.Place) bool {
-	if len(left) != len(right) {
+	if len(left) != len(right) || (left == nil) != (right == nil) {
 		return false
 	}
 	for i := range left {
@@ -3788,7 +3791,10 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return l.addressAggregatePointerLoad(v.aggregateLoad, l.pkg.TypesInfo.TypeOf(n), n)
 			}
 			v = l.materializeAddressableVar("address", v, n.X)
-			if len(v.places) != len(v.slots) || len(v.places) == 0 {
+			if v.places == nil && l.isZeroSizeType(v.type_) {
+				v.places = []ir.Place{}
+			}
+			if len(v.places) != len(v.slots) || v.places == nil {
 				l.errorAt(n, "address operand is not representable as a DSL place")
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}

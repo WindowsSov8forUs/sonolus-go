@@ -1290,3 +1290,21 @@ func (*PointerResults) UpdateSequential() {
 	add(pick(Mem.A0 < 0))
 	Mem.O3 = b.X
 }
+
+type EmptyAddress struct {
+	play.Archetype `archetype:"name=EmptyAddress"`
+}
+
+func (*EmptyAddress) UpdateSequential() {
+	var none noData
+	p := &none
+	Mem.O0 = p.add(Mem.A0)
+	whole := mixedWhole{}
+	q := &whole.None
+	Mem.O1 = q.add(Mem.A0)
+	pt := func() *mixedWhole { return &whole }
+	nils := &pt().Nils
+	Mem.O2 = nils[int(Mem.A1)].add(Mem.A0)
+	var adder interface{ add(float64) float64 } = &none
+	Mem.O3 = adder.add(Mem.A0)
+}
