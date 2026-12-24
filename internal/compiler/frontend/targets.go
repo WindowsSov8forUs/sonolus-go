@@ -816,6 +816,26 @@ func (l *lowerer) freezePlaces(places []ir.Place, node ast.Node) []ir.Place {
 	return rebuild(copies)
 }
 
+// detachTargets copies a pointer or container read from a variable that an
+// earlier target of the same assignment is about to change.
+func (l *lowerer) detachTargets(name string, value lowerValue, targets []ast.Expr, destinations []lowerValue, node ast.Node) lowerValue {
+	for index, target := range targets {
+		destination := destinations[index]
+		if identifier, ok := target.(*ast.Ident); ok {
+			destination, _ = l.lookup(l.pkg.TypesInfo.ObjectOf(identifier))
+		}
+		switch {
+		case value.pointer != nil && value.pointer == destination.pointer:
+			return l.copyPointerValue(name, value, node)
+		case value.aggregatePointer != nil && value.aggregatePointer == destination.aggregatePointer:
+			return l.copyAggregatePointerValue(name, value, node)
+		case value.containerVariant != nil && value.containerVariant == destination.containerVariant:
+			return l.copyContainerValue(name, value, node)
+		}
+	}
+	return value
+}
+
 func (l *lowerer) loopVariables(statement *ast.ForStmt) []types.Object {
 	assignment, ok := statement.Init.(*ast.AssignStmt)
 	if !ok || assignment.Tok != token.DEFINE {

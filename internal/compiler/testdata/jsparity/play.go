@@ -1162,3 +1162,22 @@ func (*LoopSort) UpdateSequential() {
 	// Only the first comparison sees a; how many follow is up to the sort.
 	Mem.O0, Mem.O1, Mem.O2 = a.X, min(b.X-Mem.A1, 1), list.Get(0)
 }
+
+type PointerSwap struct {
+	play.Archetype `archetype:"name=PointerSwap"`
+}
+
+func (*PointerSwap) UpdateSequential() {
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	p, q := &a, &b
+	p, q = q, p
+	p.X += 2
+	q.X += 1
+	Mem.O0, Mem.O1 = a.X, b.X
+	first, second := sonolus.NewVarArray[float64](1), sonolus.NewVarArray[float64](1)
+	first.Append(Mem.A0)
+	second.Append(Mem.A1)
+	left, right := first, second
+	left, right = right, left
+	Mem.O2, Mem.O3 = left.Get(0), right.Get(0)
+}

@@ -10512,6 +10512,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			}
 			if len(n.Lhs) > 1 {
 				values[i] = l.materialize("assignment.rhs", values[i], rhs)
+				if n.Tok == token.ASSIGN && i > 0 {
+					values[i] = l.detachTargets("assignment.rhs", values[i], n.Lhs[:i], destinations[:i], rhs)
+				}
 			}
 		}
 	}
