@@ -788,10 +788,11 @@ func collectCallableLocals(callable *staticCallable, ids map[int]bool, visited m
 
 // adopt gives a variable its own copy of the run-time indexes in an address.
 // The indexes belong to the statement that computed the address and change when
-// it runs again. split lists the indexes of a target and rebuilds it with others.
-func adopt[T any](l *lowerer, variant *finiteVariant[T], value T, split func(T) ([]ir.Expr, func([]ir.Expr) T), same func(T, T) bool, node ast.Node) T {
+// it runs again; with moves set they can change at any time. split lists the
+// indexes of a target and rebuilds it with others.
+func adopt[T any](l *lowerer, variant *finiteVariant[T], value T, moves bool, split func(T) ([]ir.Expr, func([]ir.Expr) T), same func(T, T) bool, node ast.Node) T {
 	indexes, rebuild := split(value)
-	outlives, dynamic := l.outlives(variant.history), false
+	outlives, dynamic := l.outlives(variant.history), moves
 	for _, index := range indexes {
 		if _, constant := index.(ir.Const); !constant {
 			dynamic = dynamic || outlives || l.readsIndexCell(index)
@@ -842,7 +843,7 @@ func adopt[T any](l *lowerer, variant *finiteVariant[T], value T, split func(T) 
 }
 
 func (l *lowerer) adoptPlaces(variant *finiteVariant[[]ir.Place], places []ir.Place, node ast.Node) []ir.Place {
-	return adopt(l, variant, places, splitPlaces, samePlaces, node)
+	return adopt(l, variant, places, false, splitPlaces, samePlaces, node)
 }
 
 func (l *lowerer) adoptPersistentPointer(variant *finiteVariant[lowerValue], value lowerValue, node ast.Node) lowerValue {
@@ -864,7 +865,9 @@ func (l *lowerer) adoptPersistentPointer(variant *finiteVariant[lowerValue], val
 	same := func(left, right lowerValue) bool {
 		return left.persistentPointer.storage == right.persistentPointer.storage && left.persistentPointer.target == right.persistentPointer.target
 	}
-	return adopt(l, variant, value, split, same, node)
+	// A handle in memory changes when that memory is written.
+	moves := !value.persistentPointer.owned && !dependsOnLocalsOnly(value.persistentPointer.handle.slots[0])
+	return adopt(l, variant, value, moves, split, same, node)
 }
 
 func (l *lowerer) adoptContainer(variant *finiteVariant[lowerValue], value lowerValue, node ast.Node) lowerValue {
@@ -895,7 +898,7 @@ func (l *lowerer) adoptContainer(variant *finiteVariant[lowerValue], value lower
 			return value
 		}
 	}
-	return adopt(l, variant, value, split, sameContainerBacking, node)
+	return adopt(l, variant, value, false, split, sameContainerBacking, node)
 }
 
 func splitPlaces(places []ir.Place) ([]ir.Expr, func([]ir.Expr) []ir.Place) {

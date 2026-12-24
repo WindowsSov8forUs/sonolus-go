@@ -1719,3 +1719,26 @@ func (*RangePointers) UpdateSequential() {
 	}
 	Mem.O2 = sum
 }
+
+type ring struct {
+	Link  *linkedField
+	Count float64
+}
+
+type PointerReads struct {
+	play.Archetype `archetype:"name=PointerReads"`
+}
+
+func (*PointerReads) UpdateSequential() {
+	Pointers.Head.X, Pointers.Tail.X = Mem.A0, Mem.A1
+	Pointers.Rings[0].Link, Pointers.Rings[1].Link = &Pointers.Head, &Pointers.Tail
+	current := &Pointers.Rings[1]
+	if Mem.A0 < Mem.A1 {
+		current = &Pointers.Rings[0]
+	}
+	link, whole := current.Link, *current
+	current.Link = &Pointers.Tail
+	link.X += 1
+	whole.Link.X += 2
+	Mem.O0, Mem.O1 = Pointers.Head.X, Pointers.Tail.X
+}
