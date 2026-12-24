@@ -5294,6 +5294,10 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 	fn := calledFunc(l.pkg, n)
 	if fn == nil {
 		if isFunctionType(l.pkg.TypesInfo.TypeOf(n.Fun)) {
+			if field, ok := calledObject(l.pkg, n.Fun).(*types.Var); ok && field.IsField() {
+				l.errorAt(n, "function stored in struct field %s cannot be called", field.Name())
+				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			}
 			_ = l.expr(n.Fun)
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
