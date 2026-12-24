@@ -10254,7 +10254,7 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 			}
 			if selected != nil {
 				if implicit := l.pkg.TypesInfo.Implicits[selected]; implicit != nil {
-					l.frames[len(l.frames)-1].vars[implicit] = value
+					l.bindCase(implicit, value, assertion.X, selected)
 				}
 				l.breaks = append(l.breaks, exit)
 				l.dynamic(func() { l.stmts(selected.Body) })
@@ -10298,9 +10298,8 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 	if selected == nil {
 		return
 	}
-	frame := l.frames[len(l.frames)-1]
 	if implicit := l.pkg.TypesInfo.Implicits[selected]; implicit != nil {
-		frame.vars[implicit] = value
+		l.bindCase(implicit, value, assertion.X, selected)
 	}
 	exit := l.newBlock()
 	restoreLabel := l.pushLabel(label, exit, nil)
@@ -10310,6 +10309,38 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 	l.breaks = l.breaks[:len(l.breaks)-1]
 	l.jump(exit)
 	l.setCurrent(exit)
+}
+
+// bindCase binds the variable of a type switch clause. It is a copy: neither
+// assigning the interface nor the variable changes the other.
+func (l *lowerer) bindCase(object types.Object, value lowerValue, source ast.Expr, node ast.Node) {
+	frame, name := l.frames[len(l.frames)-1], object.Name()
+	call, own := ast.Unparen(source).(*ast.CallExpr)
+	own = own && !l.pkg.TypesInfo.Types[call.Fun].IsType()
+	constant := len(value.slots) != 0 && !slices.ContainsFunc(value.slots, func(slot ir.Expr) bool { _, ok := slot.(ir.Const); return !ok })
+	if (own || constant) && !frame.mutableValues[object] {
+		frame.vars[object] = value
+		return
+	}
+	switch {
+	case value.interface_ != nil:
+		value = l.materializeVar(name, value, node)
+	case value.entity != nil:
+		value = l.allocEntityView(name, value, node)
+	case isAggregatePointerValue(value):
+		value = l.copyAggregatePointerValue(name, value, node)
+	case isContainerValue(value):
+		value = l.copyContainerValue(name, value, node)
+	case isStaticPointer(value):
+		value = l.copyPointerVariable(object, name, value, node)
+	case value.aggregate != nil:
+		value = l.copyAggregateVar(name, value, node)
+	case len(value.slots) != 0:
+		local := l.allocVar(name, value.type_)
+		l.store(local, value, node)
+		value = local
+	}
+	frame.vars[object] = value
 }
 
 func staticSwitchClause(pkg *packages.Package, n *ast.SwitchStmt) (*ast.CaseClause, bool) {

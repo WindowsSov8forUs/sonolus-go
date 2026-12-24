@@ -1664,3 +1664,34 @@ func (*TypeSwitchNil) UpdateSequential() {
 	}
 	Mem.O4 = 1
 }
+
+type TypeSwitchCopies struct {
+	play.Archetype `archetype:"name=TypeSwitchCopies"`
+}
+
+func (*TypeSwitchCopies) UpdateSequential() {
+	first, second := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	var value counter = &first
+	switch link := value.(type) {
+	case *linkedField:
+		value = &second
+		link.X += 1
+		link = &second
+		link.X += 1
+	}
+	Mem.O0, Mem.O1 = first.X, second.X
+	var shown gauge = reading{Mem.A0, 0}
+	switch current := shown.(type) {
+	case reading:
+		shown = reading{Mem.A1, 0}
+		Mem.O2 = current.X
+		current.X = 9
+	}
+	Mem.O3 = shown.read()
+	plain := reading{Mem.A0, 0}
+	switch current := any(plain).(type) {
+	case reading:
+		plain.X = 9
+		Mem.O4 = current.X
+	}
+}

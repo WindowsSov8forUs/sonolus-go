@@ -116,6 +116,7 @@ var jsParityCases = []struct {
 	{"PointerComparisons", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 50, 7: 6, 8: 3, 9: 2, 10: 12}},
 	{"AssignmentOrder", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 8, 9: 16, 10: 221}},
 	{"TypeSwitchNil", map[int]float64{0: 3}, map[int]float64{6: 2, 7: 4, 8: 1, 9: 2, 10: 1}},
+	{"TypeSwitchCopies", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 6, 8: 3, 9: 5, 10: 3}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
