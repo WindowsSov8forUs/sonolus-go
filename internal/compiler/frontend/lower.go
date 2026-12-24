@@ -3864,10 +3864,16 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		if (n.Op == token.EQL || n.Op == token.NEQ) && isStaticPointer(a) && isStaticPointer(b) {
 			var equal ir.Expr
+			uses := len(l.targetUses)
 			if l.isAggregatePointerType(a.type_) || l.isAggregatePointerType(b.type_) {
 				equal = l.aggregatePointerEqual(a, b, n)
 			} else {
 				equal = l.pointerEqual(a, b, n)
+			}
+			if a.nilPointer || b.nilPointer {
+				for index := uses; index < len(l.targetUses); index++ {
+					l.targetUses[index].nilOnly = true
+				}
 			}
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)

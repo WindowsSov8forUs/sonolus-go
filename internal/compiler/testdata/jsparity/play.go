@@ -1333,3 +1333,51 @@ func (*LevelPointerFields) UpdateSequential() {
 	}
 	Mem.O1, Mem.O2 = Pointers.Head.X, Pointers.Tail.X
 }
+
+type LoopEnds struct {
+	play.Archetype `archetype:"name=LoopEnds"`
+}
+
+// Every loop ends in the pass whose variable is kept.
+func (*LoopEnds) UpdateSequential() {
+	zero := plainPart{}
+	best, found := &zero, false
+	for i := 0; i < 4 && !found; i++ {
+		part := plainPart{Mem.A0 + float64(i)}
+		if part.X > best.X+3 {
+			best, found = &part, true
+		}
+	}
+	Mem.O0 = best.X
+	var first *plainPart
+	for i := 0; first == nil && i < 4; i++ {
+		part := plainPart{Mem.A1 + float64(i)}
+		if part.X > 6 {
+			first = &part
+		}
+	}
+	if first != nil {
+		Mem.O1 = first.X
+	}
+	last, state := &zero, 0
+	for i := 0; state < 2 && i < 4; i++ {
+		parts := [2]plainPart{{Mem.A0}, {Mem.A1}}
+		if parts[i%2].X > last.X+3 {
+			state = 2
+			last = &parts[i%2]
+		}
+	}
+	Mem.O2 = last.X
+	next := &zero
+	for i := 0; i < 4; i++ {
+		part := plainPart{Mem.A0 + float64(i)}
+		large := part.X > next.X+5
+		if large {
+			next = &part
+		}
+		if large {
+			break
+		}
+	}
+	Mem.O3 = next.X
+}

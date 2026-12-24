@@ -4,7 +4,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/ir"
@@ -31,6 +33,9 @@ type targetUse struct {
 	node    ast.Node
 	pkg     *packages.Package
 	calls   []inlineCallSite
+	// A comparison with nil is right without knowing a variable the pointer can
+	// point to.
+	nilOnly bool
 }
 
 // targetAdd records a target added while a loop was being lowered.
@@ -51,6 +56,7 @@ type loopRegion struct {
 	perPass map[int]bool
 	uses    int
 	adds    int
+	blocks  int
 }
 
 type bindingChange struct {
@@ -162,12 +168,18 @@ func (l *lowerer) isPassLocal(region *loopRegion, id int) bool {
 }
 
 func (l *lowerer) dependsOnPass(region *loopRegion, add targetAdd) bool {
+	return len(l.passLocals(region, add)) != 0
+}
+
+// passLocals returns the variables of a target that every pass declares anew.
+func (l *lowerer) passLocals(region *loopRegion, add targetAdd) map[int]bool {
+	locals := map[int]bool{}
 	for id := range add.locals() {
 		if region.perPass[id] || l.isPassLocal(region, id) {
-			return true
+			locals[id] = true
 		}
 	}
-	return false
+	return locals
 }
 
 // settle lowers a loop until every dispatch in it knows all targets that can
@@ -191,7 +203,7 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 		return
 	}
 	function := l.builder.Function()
-	region := &loopRegion{birth: l.births, locals: len(function.Locals), uses: len(l.targetUses), adds: len(l.targetAdds), perPass: map[int]bool{}}
+	region := &loopRegion{birth: l.births, locals: len(function.Locals), uses: len(l.targetUses), adds: len(l.targetAdds), blocks: len(function.Blocks), perPass: map[int]bool{}}
 	for _, variable := range variables {
 		if value, ok := l.lookup(variable); ok {
 			collectValueLocals(value, region.perPass)
@@ -242,13 +254,15 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 }
 
 // missedTarget finds a dispatch reached by a target it does not know. stale is
-// set when that target only exists during one pass of the loop.
+// set when that target only exists during one pass of the loop, unless the loop
+// is sure to end in that pass.
 func (l *lowerer) missedTarget(region *loopRegion) (missedUse targetUse, stale, missed bool) {
 	type key struct {
 		history *targetHistory
 		index   int
 	}
-	reached := map[key]map[int][][2]int{}
+	reached, followed := map[key]map[int][][2]int{}, map[key]map[int][][2]int{}
+	var constants map[int]localConstants
 	for _, use := range l.targetUses[region.uses:] {
 		if use.history.birth > region.birth {
 			continue
@@ -257,35 +271,78 @@ func (l *lowerer) missedTarget(region *loopRegion) (missedUse targetUse, stale, 
 			target := key{use.history, index}
 			spans, known := reached[target]
 			if !known {
-				spans = l.reachedBy(use.history.tag, index)
+				spans = l.reachedBy(use.history.tag, index, nil)
 				reached[target] = spans
 			}
-			hit := false
-			for _, span := range spans[use.at.block] {
-				hit = hit || span[0] <= use.at.at && use.at.at <= span[1]
+			if !within(spans, use.at) {
+				continue
 			}
-			if !hit {
+			var locals map[int]bool
+			for _, add := range l.targetAdds[region.adds:] {
+				if add.history == use.history && add.index == index {
+					locals = l.passLocals(region, add)
+				}
+			}
+			if len(locals) != 0 {
+				if constants == nil {
+					constants = l.constantsWithin(region)
+				}
+				spans, known := followed[target]
+				if !known {
+					spans = l.reachedBy(use.history.tag, index, constants)
+					followed[target] = spans
+				}
+				if !use.nilOnly && within(spans, use.at) || l.stored(spans, locals) {
+					return use, true, true
+				}
 				continue
 			}
 			if !missed {
 				missedUse, missed = use, true
-			}
-			for _, add := range l.targetAdds[region.adds:] {
-				if add.history == use.history && add.index == index && l.dependsOnPass(region, add) {
-					return use, true, true
-				}
 			}
 		}
 	}
 	return missedUse, false, missed
 }
 
+func within(spans map[int][][2]int, at lowerPosition) bool {
+	return slices.ContainsFunc(spans[at.block], func(span [2]int) bool { return span[0] <= at.at && at.at <= span[1] })
+}
+
+// stored reports whether one of the variables gets a value within spans.
+func (l *lowerer) stored(spans map[int][][2]int, locals map[int]bool) bool {
+	for _, block := range l.builder.Function().Blocks {
+		for _, span := range spans[block.ID] {
+			for _, instruction := range block.Instructions[span[0]:span[1]] {
+				store, ok := instruction.(ir.Store)
+				if !ok {
+					continue
+				}
+				switch place := store.Place.(type) {
+				case ir.LocalPlace:
+					ok = locals[place.ID]
+				case ir.IndexedLocalPlace:
+					ok = locals[place.ID]
+				default:
+					ok = false
+				}
+				if ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // reachedBy returns, per block, the instruction positions at which a stored tag
-// value can still be current.
-func (l *lowerer) reachedBy(tag ir.Place, value int) map[int][][2]int {
+// value can still be current. With constants, which constantsWithin finds, a branch
+// whose condition they settle is followed to one side only: a flag set together
+// with the tag ends the loop.
+func (l *lowerer) reachedBy(tag ir.Place, value int, constants map[int]localConstants) map[int][][2]int {
 	blocks := l.builder.Function().Blocks
 	result := map[int][][2]int{}
-	entered := map[int]bool{}
+	entered := map[int]localConstants{}
 	var pending []int
 	local, isLocal := tag.(ir.LocalPlace)
 	same := func(place ir.Place) bool {
@@ -295,38 +352,203 @@ func (l *lowerer) reachedBy(tag ir.Place, value int) map[int][][2]int {
 		}
 		return samePlace(place, tag)
 	}
-	next := func(block *ir.Block, from int) {
+	next := func(block *ir.Block, from int, known localConstants) {
 		for index := from; index < len(block.Instructions); index++ {
-			if store, ok := block.Instructions[index].(ir.Store); ok && same(store.Place) {
-				result[block.ID] = append(result[block.ID], [2]int{from, index})
-				return
+			if store, ok := block.Instructions[index].(ir.Store); ok {
+				if same(store.Place) {
+					result[block.ID] = append(result[block.ID], [2]int{from, index})
+					return
+				}
+				known.store(store)
 			}
 		}
 		result[block.ID] = append(result[block.ID], [2]int{from, len(block.Instructions)})
-		for _, target := range terminatorTargets(block.Terminator) {
-			if !entered[target] {
-				entered[target] = true
+		known.follow(block.Terminator, func(target int, known localConstants) {
+			if known.enter(entered, target) {
 				pending = append(pending, target)
 			}
-		}
+		})
 	}
 	for _, block := range blocks {
+		known := maps.Clone(constants[block.ID])
+		if known == nil && constants != nil {
+			known = localConstants{}
+		}
 		for index, instruction := range block.Instructions {
 			store, ok := instruction.(ir.Store)
-			if !ok || !same(store.Place) {
+			if !ok {
+				continue
+			}
+			known.store(store)
+			if !same(store.Place) {
 				continue
 			}
 			if constant, ok := store.Value.(ir.Const); !ok || constant.Value == float64(value) {
-				next(block, index+1)
+				next(block, index+1, maps.Clone(known))
 			}
 		}
 	}
 	for len(pending) != 0 {
 		id := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		next(blocks[id], 0)
+		next(blocks[id], 0, maps.Clone(entered[id]))
 	}
 	return result
+}
+
+type localSlot struct{ id, offset int }
+
+// localConstants holds the slots known to have a constant value. nil follows
+// every branch to both sides.
+type localConstants map[localSlot]float64
+
+func (known localConstants) store(store ir.Store) {
+	if known == nil {
+		return
+	}
+	switch place := store.Place.(type) {
+	case ir.LocalPlace:
+		slot := localSlot{place.ID, place.Offset}
+		if value, ok := known.value(store.Value); ok {
+			known[slot] = value
+		} else {
+			delete(known, slot)
+		}
+	case ir.IndexedLocalPlace:
+		maps.DeleteFunc(known, func(slot localSlot, _ float64) bool { return slot.id == place.ID })
+	}
+}
+
+// value evaluates what loop conditions are made of.
+func (known localConstants) value(expr ir.Expr) (float64, bool) {
+	switch expr := expr.(type) {
+	case ir.Const:
+		return expr.Value, true
+	case ir.Load:
+		if place, ok := expr.Place.(ir.LocalPlace); ok {
+			value, ok := known[localSlot{place.ID, place.Offset}]
+			return value, ok
+		}
+	case ir.RuntimeCall:
+		args := make([]float64, len(expr.Args))
+		for index, arg := range expr.Args {
+			value, ok := known.value(arg)
+			if !ok {
+				return 0, false
+			}
+			args[index] = value
+		}
+		truth := false
+		switch expr.Function {
+		case resource.RuntimeFunctionAdd:
+			sum := 0.0
+			for _, arg := range args {
+				sum += arg
+			}
+			return sum, true
+		case resource.RuntimeFunctionAnd:
+			truth = !slices.Contains(args, 0)
+		case resource.RuntimeFunctionOr:
+			truth = slices.ContainsFunc(args, func(arg float64) bool { return arg != 0 })
+		case resource.RuntimeFunctionNot:
+			truth = args[0] == 0
+		case resource.RuntimeFunctionEqual:
+			truth = args[0] == args[1]
+		case resource.RuntimeFunctionNotEqual:
+			truth = args[0] != args[1]
+		case resource.RuntimeFunctionLess:
+			truth = args[0] < args[1]
+		case resource.RuntimeFunctionLessOr:
+			truth = args[0] <= args[1]
+		case resource.RuntimeFunctionGreater:
+			truth = args[0] > args[1]
+		case resource.RuntimeFunctionGreaterOr:
+			truth = args[0] >= args[1]
+		default:
+			return 0, false
+		}
+		if truth {
+			return 1, true
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
+// constantsWithin returns what is known at the start of every block. Only the
+// blocks made for the loop have all their ways in: an outer loop still being
+// lowered can bring anything back changed to the others, and an earlier goto can
+// enter the loop there.
+func (l *lowerer) constantsWithin(region *loopRegion) map[int]localConstants {
+	blocks := l.builder.Function().Blocks
+	entered, pending := map[int]localConstants{}, make([]int, region.blocks)
+	for id := range pending {
+		entered[id], pending[id] = localConstants{}, id
+	}
+	for len(pending) != 0 {
+		block := blocks[pending[len(pending)-1]]
+		pending = pending[:len(pending)-1]
+		known := maps.Clone(entered[block.ID])
+		for _, instruction := range block.Instructions {
+			if store, ok := instruction.(ir.Store); ok {
+				known.store(store)
+			}
+		}
+		known.follow(block.Terminator, func(target int, known localConstants) {
+			if known.enter(entered, target) {
+				pending = append(pending, target)
+			}
+		})
+	}
+	return entered
+}
+
+// enter keeps what all ways into a block agree on and reports whether the block
+// is new or knows less than before.
+func (known localConstants) enter(entered map[int]localConstants, target int) bool {
+	before, seen := entered[target]
+	if !seen {
+		entered[target] = maps.Clone(known)
+		return true
+	}
+	size := len(before)
+	maps.DeleteFunc(before, func(slot localSlot, value float64) bool {
+		same, ok := known[slot]
+		return !ok || same != value
+	})
+	return len(before) != size
+}
+
+// follow visits the blocks a terminator can lead to.
+func (known localConstants) follow(terminator ir.Terminator, visit func(int, localConstants)) {
+	branch, ok := terminator.(ir.Branch)
+	if !ok || known == nil {
+		for _, target := range terminatorTargets(terminator) {
+			visit(target, known)
+		}
+		return
+	}
+	if value, settled := known.value(branch.Condition); settled {
+		if value != 0 {
+			visit(branch.True, known)
+		} else {
+			visit(branch.False, known)
+		}
+		return
+	}
+	// A condition kept in a variable is known on either side.
+	load, ok := branch.Condition.(ir.Load)
+	place, local := load.Place.(ir.LocalPlace)
+	if !ok || !local {
+		visit(branch.True, known)
+		visit(branch.False, known)
+		return
+	}
+	for truth, target := range []int{branch.False, branch.True} {
+		side := maps.Clone(known)
+		side[localSlot{place.ID, place.Offset}] = float64(truth)
+		visit(target, side)
+	}
 }
 
 func terminatorTargets(terminator ir.Terminator) []int {
