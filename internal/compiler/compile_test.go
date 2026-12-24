@@ -1586,6 +1586,7 @@ func TestParseDeclarationsRejectsInvalidStaticDSL(t *testing.T) {
 		{"./testdata/invalidcurrententityref", "is not a base of current archetype"},
 		{"./testdata/invalidarchetypeid", "is abstract and has no runtime ID"},
 		{"./testdata/invalidnilinterface", "static interface variant has no alternatives"},
+		{"./testdata/invalidspreadfunction", "function values cannot be returned"},
 	}
 	for _, test := range tests {
 		t.Run(test.pattern, func(t *testing.T) {
@@ -1866,5 +1867,28 @@ func TestParseDeclarationsOtherModes(t *testing.T) {
 				t.Fatalf("globals=%d archetypes=%d", len(decl.Globals), len(decl.Archetypes))
 			}
 		})
+	}
+}
+
+func TestFunctionFieldCallIsRejected(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionfield")
+	if err == nil || !strings.Contains(err.Error(), "function stored in struct field F cannot be called") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
+	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6} {
+		_, err := parseMode(mode.ModePlay, "./testdata/"+name)
+		if err == nil || strings.Count(err.Error(), "declare that variable outside the loop") != want {
+			t.Errorf("%s: want %d errors, got: %v", name, want, err)
+		}
+	}
+}
+
+func TestLevelMemoryRejectsPointersToTheirOwnType(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidselfpointer")
+	if err == nil || !strings.Contains(err.Error(), "contains a pointer to itself") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

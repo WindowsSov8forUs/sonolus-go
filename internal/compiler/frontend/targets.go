@@ -1,0 +1,1132 @@
+package frontend
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"maps"
+	"reflect"
+	"slices"
+
+	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/ir"
+	"golang.org/x/tools/go/packages"
+)
+
+// maximumLoopAttempts bounds how often settle lowers one loop. Every attempt
+// adds at least one target, so real programs need one attempt per link of the
+// longest chain of assignments.
+const maximumLoopAttempts = 64
+
+// targetHistory identifies the variable or field that owns a finite variant.
+type targetHistory struct {
+	birth int
+	size  int
+	tag   ir.Place
+}
+
+// targetUse records how many targets a dispatch knew when it was lowered.
+type targetUse struct {
+	history *targetHistory
+	seen    int
+	at      lowerPosition
+	node    ast.Node
+	pkg     *packages.Package
+	calls   []inlineCallSite
+	// A comparison with nil is right without knowing a variable the pointer can
+	// point to.
+	nilOnly bool
+}
+
+// targetAdd records a target added while a loop was being lowered.
+type targetAdd struct {
+	history *targetHistory
+	index   int
+	locals  func() map[int]bool
+	remove  func(int)
+}
+
+// loopRegion is a loop being lowered. Variants born after it belong to a single
+// iteration and are complete before every use.
+type loopRegion struct {
+	birth  int
+	locals int
+	reused []int
+	// Go gives every pass its own copy of the variables of a for statement.
+	perPass map[int]bool
+	uses    int
+	adds    int
+	blocks  int
+}
+
+type bindingChange struct {
+	frame  *lowerFrame
+	object types.Object
+	value  lowerValue
+	result lowerValue
+}
+
+func (l *lowerer) newTargetHistory(tag lowerValue) *targetHistory {
+	if len(tag.places) != 1 {
+		return nil
+	}
+	l.births++
+	birth := l.births
+	if l.payloadBirth != 0 {
+		birth = l.payloadBirth
+	}
+	return &targetHistory{birth: birth, tag: tag.places[0]}
+}
+
+// targets returns the alternatives a dispatch has to cover.
+func (variant *finiteVariant[T]) targets(l *lowerer, node ast.Node) []T {
+	if history := variant.history; history != nil && len(l.regions) != 0 && history.birth <= l.regions[len(l.regions)-1].birth {
+		l.targetUses = append(l.targetUses, targetUse{history: history, seen: len(variant.alternatives), at: l.here(), node: node, pkg: l.pkg, calls: append([]inlineCallSite(nil), l.inlineCalls...)})
+	}
+	return variant.alternatives
+}
+
+// include adds a target and lets the loop being lowered know about it.
+func (variant *finiteVariant[T]) include(l *lowerer, value T, equal func(T, T) bool) (int, bool) {
+	known, history := len(variant.alternatives), variant.history
+	index, ok := variant.add(value, equal)
+	if !ok || history == nil || len(variant.alternatives) == known {
+		return index, ok
+	}
+	history.size = len(variant.alternatives)
+	locals := func() map[int]bool {
+		ids := map[int]bool{}
+		collectTargetLocals(value, ids)
+		return ids
+	}
+	if len(l.localScopes) != 0 && history.birth <= l.scopeBirths[len(l.scopeBirths)-1] {
+		for id := range locals() {
+			l.keepLocal(id)
+		}
+	}
+	if len(l.regions) != 0 && history.birth <= l.regions[len(l.regions)-1].birth {
+		l.targetAdds = append(l.targetAdds, targetAdd{history: history, index: index, locals: locals, remove: func(index int) {
+			variant.alternatives = append(variant.alternatives[:index:index], variant.alternatives[index+1:]...)
+			history.size = len(variant.alternatives)
+		}})
+	}
+	return index, true
+}
+
+// keepLocal stops an inlined call from handing out a local again that a
+// variable outside the call still refers to.
+func (l *lowerer) keepLocal(id int) {
+	if l.keptLocals == nil {
+		l.keptLocals = map[int]bool{}
+	}
+	l.keptLocals[id] = true
+}
+
+// outlives reports whether a variable exists longer than one pass of the loop
+// being lowered.
+func (l *lowerer) outlives(history *targetHistory) bool {
+	return history != nil && len(l.regions) != 0 && history.birth <= l.regions[len(l.regions)-1].birth
+}
+
+// own allocates storage that belongs to the owner of history although it is
+// created where a value is first assigned to it.
+func (l *lowerer) own(history *targetHistory, build func() lowerValue) lowerValue {
+	if history == nil {
+		return build()
+	}
+	previous := l.payloadBirth
+	l.payloadBirth = history.birth
+	value := build()
+	l.payloadBirth = previous
+	ids := map[int]bool{}
+	collectValueLocals(value, ids)
+	if l.ownedLocals == nil {
+		l.ownedLocals = map[int]int{}
+	}
+	for id := range ids {
+		l.ownedLocals[id] = history.birth
+		if len(l.localScopes) != 0 && history.birth <= l.scopeBirths[len(l.scopeBirths)-1] {
+			l.keepLocal(id)
+		}
+	}
+	return value
+}
+
+func (l *lowerer) isPassLocal(region *loopRegion, id int) bool {
+	if birth, owned := l.ownedLocals[id]; owned && birth <= region.birth {
+		return false
+	}
+	if id >= region.locals {
+		return true
+	}
+	for _, reused := range region.reused {
+		if reused == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *lowerer) dependsOnPass(region *loopRegion, add targetAdd) bool {
+	return len(l.passLocals(region, add)) != 0
+}
+
+// passLocals returns the variables of a target that every pass declares anew.
+func (l *lowerer) passLocals(region *loopRegion, add targetAdd) map[int]bool {
+	locals := map[int]bool{}
+	for id := range add.locals() {
+		if region.perPass[id] || l.isPassLocal(region, id) {
+			locals[id] = true
+		}
+	}
+	return locals
+}
+
+// settle lowers a loop until every dispatch in it knows all targets that can
+// reach it. A loop is lowered from top to bottom, so a use near the top does not
+// know a target assigned further down that the next pass brings back to it. The
+// targets found stay known; the incomplete code is dropped.
+func (l *lowerer) settle(node ast.Node, lower func()) {
+	l.settleLoop(node, nil, lower)
+}
+
+// settleValue is settle for a loop that has a result.
+func (l *lowerer) settleValue(node ast.Node, lower func() lowerValue) lowerValue {
+	var result lowerValue
+	l.settle(node, func() { result = lower() })
+	return result
+}
+
+func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func()) {
+	if l.current() == nil {
+		lower()
+		return
+	}
+	function := l.builder.Function()
+	region := &loopRegion{birth: l.births, locals: len(function.Locals), uses: len(l.targetUses), adds: len(l.targetAdds), blocks: len(function.Blocks), perPass: map[int]bool{}}
+	for _, variable := range variables {
+		if value, ok := l.lookup(variable); ok {
+			collectValueLocals(value, region.perPass)
+		}
+	}
+	checkpoint := l.builder.Checkpoint(l.openLabels())
+	errs, changes, scope := len(l.errs), len(l.bindingChanges), 0
+	if len(l.localScopes) != 0 {
+		scope = len(l.localScopes[len(l.localScopes)-1])
+	}
+	l.regions = append(l.regions, region)
+	defer func() {
+		l.regions = l.regions[:len(l.regions)-1]
+		if len(l.regions) != 0 {
+			outer := l.regions[len(l.regions)-1]
+			outer.reused = append(outer.reused, region.reused...)
+			return
+		}
+		l.targetUses, l.targetAdds, l.bindingChanges = nil, nil, nil
+	}()
+	for attempt := 1; ; attempt++ {
+		lower()
+		use, stale, missed := l.missedTarget(region)
+		if !missed {
+			return
+		}
+		l.errs = l.errs[:errs]
+		if stale {
+			pkg, calls := l.pkg, l.inlineCalls
+			l.pkg, l.inlineCalls = use.pkg, use.calls
+			l.errorAt(use.node, "value used here can refer to a variable of an earlier loop pass; declare that variable outside the loop")
+			l.pkg, l.inlineCalls = pkg, calls
+			return
+		}
+		if attempt == maximumLoopAttempts {
+			l.errorAt(node, "loop assigns more targets than can be resolved")
+			return
+		}
+		l.builder.Rewind(checkpoint)
+		l.dropPass(region, scope)
+		for index := len(l.bindingChanges) - 1; index >= changes; index-- {
+			change := l.bindingChanges[index]
+			change.frame.vars[change.object] = change.value
+			change.frame.result = change.result
+		}
+		l.bindingChanges = l.bindingChanges[:changes]
+	}
+}
+
+// missedTarget finds a dispatch reached by a target it does not know. stale is
+// set when that target only exists during one pass of the loop, unless the loop
+// is sure to end in that pass.
+func (l *lowerer) missedTarget(region *loopRegion) (missedUse targetUse, stale, missed bool) {
+	type key struct {
+		history *targetHistory
+		index   int
+	}
+	reached, followed := map[key]map[int][][2]int{}, map[key]map[int][][2]int{}
+	var constants map[int]localConstants
+	for _, use := range l.targetUses[region.uses:] {
+		if use.history.birth > region.birth {
+			continue
+		}
+		for index := use.seen; index < use.history.size; index++ {
+			target := key{use.history, index}
+			spans, known := reached[target]
+			if !known {
+				spans = l.reachedBy(use.history.tag, index, nil)
+				reached[target] = spans
+			}
+			if !within(spans, use.at) {
+				continue
+			}
+			var locals map[int]bool
+			for _, add := range l.targetAdds[region.adds:] {
+				if add.history == use.history && add.index == index {
+					locals = l.passLocals(region, add)
+				}
+			}
+			if len(locals) != 0 {
+				if constants == nil {
+					constants = l.constantsWithin(region)
+				}
+				spans, known := followed[target]
+				if !known {
+					spans = l.reachedBy(use.history.tag, index, constants)
+					followed[target] = spans
+				}
+				if !use.nilOnly && within(spans, use.at) || l.stored(spans, locals) {
+					return use, true, true
+				}
+				continue
+			}
+			if !missed {
+				missedUse, missed = use, true
+			}
+		}
+	}
+	return missedUse, false, missed
+}
+
+func within(spans map[int][][2]int, at lowerPosition) bool {
+	return slices.ContainsFunc(spans[at.block], func(span [2]int) bool { return span[0] <= at.at && at.at <= span[1] })
+}
+
+// stored reports whether one of the variables gets a value within spans.
+func (l *lowerer) stored(spans map[int][][2]int, locals map[int]bool) bool {
+	for _, block := range l.builder.Function().Blocks {
+		for _, span := range spans[block.ID] {
+			for _, instruction := range block.Instructions[span[0]:span[1]] {
+				store, ok := instruction.(ir.Store)
+				if !ok {
+					continue
+				}
+				switch place := store.Place.(type) {
+				case ir.LocalPlace:
+					ok = locals[place.ID]
+				case ir.IndexedLocalPlace:
+					ok = locals[place.ID]
+				default:
+					ok = false
+				}
+				if ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// reachedBy returns, per block, the instruction positions at which a stored tag
+// value can still be current. With constants, which constantsWithin finds, a branch
+// whose condition they settle is followed to one side only: a flag set together
+// with the tag ends the loop.
+func (l *lowerer) reachedBy(tag ir.Place, value int, constants map[int]localConstants) map[int][][2]int {
+	blocks := l.builder.Function().Blocks
+	result := map[int][][2]int{}
+	entered := map[int]localConstants{}
+	var pending []int
+	local, isLocal := tag.(ir.LocalPlace)
+	same := func(place ir.Place) bool {
+		if isLocal {
+			other, ok := place.(ir.LocalPlace)
+			return ok && other.ID == local.ID && other.Offset == local.Offset
+		}
+		return samePlace(place, tag)
+	}
+	next := func(block *ir.Block, from int, known localConstants) {
+		for index := from; index < len(block.Instructions); index++ {
+			if store, ok := block.Instructions[index].(ir.Store); ok {
+				if same(store.Place) {
+					result[block.ID] = append(result[block.ID], [2]int{from, index})
+					return
+				}
+				known.store(store)
+			}
+		}
+		result[block.ID] = append(result[block.ID], [2]int{from, len(block.Instructions)})
+		known.follow(block.Terminator, func(target int, known localConstants) {
+			if known.enter(entered, target) {
+				pending = append(pending, target)
+			}
+		})
+	}
+	for _, block := range blocks {
+		known := maps.Clone(constants[block.ID])
+		if known == nil && constants != nil {
+			known = localConstants{}
+		}
+		for index, instruction := range block.Instructions {
+			store, ok := instruction.(ir.Store)
+			if !ok {
+				continue
+			}
+			known.store(store)
+			if !same(store.Place) {
+				continue
+			}
+			if constant, ok := store.Value.(ir.Const); !ok || constant.Value == float64(value) {
+				next(block, index+1, maps.Clone(known))
+			}
+		}
+	}
+	for len(pending) != 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		next(blocks[id], 0, maps.Clone(entered[id]))
+	}
+	return result
+}
+
+type localSlot struct{ id, offset int }
+
+// localConstants holds the slots known to have a constant value. nil follows
+// every branch to both sides.
+type localConstants map[localSlot]float64
+
+func (known localConstants) store(store ir.Store) {
+	if known == nil {
+		return
+	}
+	switch place := store.Place.(type) {
+	case ir.LocalPlace:
+		slot := localSlot{place.ID, place.Offset}
+		if value, ok := known.value(store.Value); ok {
+			known[slot] = value
+		} else {
+			delete(known, slot)
+		}
+	case ir.IndexedLocalPlace:
+		maps.DeleteFunc(known, func(slot localSlot, _ float64) bool { return slot.id == place.ID })
+	}
+}
+
+// value evaluates what loop conditions are made of.
+func (known localConstants) value(expr ir.Expr) (float64, bool) {
+	switch expr := expr.(type) {
+	case ir.Const:
+		return expr.Value, true
+	case ir.Load:
+		if place, ok := expr.Place.(ir.LocalPlace); ok {
+			value, ok := known[localSlot{place.ID, place.Offset}]
+			return value, ok
+		}
+	case ir.RuntimeCall:
+		args := make([]float64, len(expr.Args))
+		for index, arg := range expr.Args {
+			value, ok := known.value(arg)
+			if !ok {
+				return 0, false
+			}
+			args[index] = value
+		}
+		truth := false
+		switch expr.Function {
+		case resource.RuntimeFunctionAdd:
+			sum := 0.0
+			for _, arg := range args {
+				sum += arg
+			}
+			return sum, true
+		case resource.RuntimeFunctionAnd:
+			truth = !slices.Contains(args, 0)
+		case resource.RuntimeFunctionOr:
+			truth = slices.ContainsFunc(args, func(arg float64) bool { return arg != 0 })
+		case resource.RuntimeFunctionNot:
+			truth = args[0] == 0
+		case resource.RuntimeFunctionEqual:
+			truth = args[0] == args[1]
+		case resource.RuntimeFunctionNotEqual:
+			truth = args[0] != args[1]
+		case resource.RuntimeFunctionLess:
+			truth = args[0] < args[1]
+		case resource.RuntimeFunctionLessOr:
+			truth = args[0] <= args[1]
+		case resource.RuntimeFunctionGreater:
+			truth = args[0] > args[1]
+		case resource.RuntimeFunctionGreaterOr:
+			truth = args[0] >= args[1]
+		default:
+			return 0, false
+		}
+		if truth {
+			return 1, true
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
+// constantsWithin returns what is known at the start of every block. Only the
+// blocks made for the loop have all their ways in: an outer loop still being
+// lowered can bring anything back changed to the others, and an earlier goto can
+// enter the loop there.
+func (l *lowerer) constantsWithin(region *loopRegion) map[int]localConstants {
+	blocks := l.builder.Function().Blocks
+	entered, pending := map[int]localConstants{}, make([]int, region.blocks)
+	for id := range pending {
+		entered[id], pending[id] = localConstants{}, id
+	}
+	for len(pending) != 0 {
+		block := blocks[pending[len(pending)-1]]
+		pending = pending[:len(pending)-1]
+		known := maps.Clone(entered[block.ID])
+		for _, instruction := range block.Instructions {
+			if store, ok := instruction.(ir.Store); ok {
+				known.store(store)
+			}
+		}
+		known.follow(block.Terminator, func(target int, known localConstants) {
+			if known.enter(entered, target) {
+				pending = append(pending, target)
+			}
+		})
+	}
+	return entered
+}
+
+// enter keeps what all ways into a block agree on and reports whether the block
+// is new or knows less than before.
+func (known localConstants) enter(entered map[int]localConstants, target int) bool {
+	before, seen := entered[target]
+	if !seen {
+		entered[target] = maps.Clone(known)
+		return true
+	}
+	size := len(before)
+	maps.DeleteFunc(before, func(slot localSlot, value float64) bool {
+		same, ok := known[slot]
+		return !ok || same != value
+	})
+	return len(before) != size
+}
+
+// follow visits the blocks a terminator can lead to.
+func (known localConstants) follow(terminator ir.Terminator, visit func(int, localConstants)) {
+	branch, ok := terminator.(ir.Branch)
+	if !ok || known == nil {
+		for _, target := range terminatorTargets(terminator) {
+			visit(target, known)
+		}
+		return
+	}
+	if value, settled := known.value(branch.Condition); settled {
+		if value != 0 {
+			visit(branch.True, known)
+		} else {
+			visit(branch.False, known)
+		}
+		return
+	}
+	// A condition kept in a variable is known on either side.
+	load, ok := branch.Condition.(ir.Load)
+	place, local := load.Place.(ir.LocalPlace)
+	if !ok || !local {
+		visit(branch.True, known)
+		visit(branch.False, known)
+		return
+	}
+	for truth, target := range []int{branch.False, branch.True} {
+		side := maps.Clone(known)
+		side[localSlot{place.ID, place.Offset}] = float64(truth)
+		visit(target, side)
+	}
+}
+
+func terminatorTargets(terminator ir.Terminator) []int {
+	switch value := terminator.(type) {
+	case ir.Jump:
+		return []int{value.Target}
+	case ir.Branch:
+		return []int{value.True, value.False}
+	case ir.Switch:
+		targets := []int{value.Default}
+		for _, item := range value.Cases {
+			targets = append(targets, item.Target)
+		}
+		return targets
+	}
+	return nil
+}
+
+// dropPass forgets everything that only existed in the pass just lowered.
+func (l *lowerer) dropPass(region *loopRegion, scope int) {
+	l.targetUses = l.targetUses[:region.uses]
+	kept := l.targetAdds[:region.adds:region.adds]
+	pending := append([]targetAdd(nil), l.targetAdds[region.adds:]...)
+	for position := 0; position < len(pending); position++ {
+		add := pending[position]
+		if !l.dependsOnPass(region, add) {
+			kept = append(kept, add)
+			continue
+		}
+		add.remove(add.index)
+		for later := position + 1; later < len(pending); later++ {
+			if pending[later].history == add.history && pending[later].index > add.index {
+				pending[later].index--
+			}
+		}
+	}
+	l.targetAdds = kept
+
+	function := l.builder.Function()
+	free := map[int]bool{}
+	for _, id := range region.reused {
+		free[id] = l.isPassLocal(region, id)
+	}
+	length := region.locals
+	for id := region.locals; id < len(function.Locals); id++ {
+		if l.isPassLocal(region, id) {
+			free[id] = true
+		} else {
+			length = id + 1
+		}
+	}
+	for key, pool := range l.localPool {
+		remaining := pool[:0]
+		for _, id := range pool {
+			if id < region.locals && !free[id] {
+				remaining = append(remaining, id)
+			}
+		}
+		l.localPool[key] = remaining
+	}
+	if l.localPool == nil {
+		l.localPool = map[string][]int{}
+	}
+	for id := length - 1; id >= 0; id-- {
+		if free[id] {
+			l.forgetLocal(id)
+			key := localTypePoolKey(function.Locals[id])
+			l.localPool[key] = append(l.localPool[key], id)
+		}
+	}
+	for id := length; id < len(function.Locals); id++ {
+		l.forgetLocal(id)
+	}
+	l.builder.TruncateLocals(length)
+	region.reused = nil
+	if len(l.localScopes) != 0 {
+		last := len(l.localScopes) - 1
+		l.localScopes[last] = l.localScopes[last][:scope]
+	}
+}
+
+func (l *lowerer) forgetLocal(id int) {
+	delete(l.keptLocals, id)
+	delete(l.ownedLocals, id)
+	delete(l.indexCells, id)
+}
+
+func (l *lowerer) openLabels() []*ir.Block {
+	var blocks []*ir.Block
+	for _, frame := range l.frames {
+		for _, block := range frame.gotoTargets {
+			if block != l.current() && block.Terminator == nil && len(block.Instructions) == 0 {
+				blocks = append(blocks, block)
+			}
+		}
+	}
+	return blocks
+}
+
+// prepareGotoLoops finds the statements a backward goto repeats.
+func (l *lowerer) prepareGotoLoops(frame *lowerFrame, body *ast.BlockStmt) {
+	labels := map[types.Object]*ast.LabeledStmt{}
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.LabeledStmt:
+			labels[frame.pkg.TypesInfo.Defs[node.Label]] = node
+		case *ast.BranchStmt:
+			if node.Tok != token.GOTO {
+				return true
+			}
+			if label := labels[frame.pkg.TypesInfo.Uses[node.Label]]; label != nil {
+				if l.gotoLoops == nil {
+					l.gotoLoops = map[*ast.LabeledStmt]token.Pos{}
+				}
+				l.gotoLoops[label] = node.Pos()
+			}
+		}
+		return true
+	})
+}
+
+func (l *lowerer) stmts(stmts []ast.Stmt) {
+	for index := 0; index < len(stmts); index++ {
+		end := index
+		for next := index; next <= end; next++ {
+			labeled, ok := stmts[next].(*ast.LabeledStmt)
+			if !ok {
+				continue
+			}
+			for last := l.gotoLoops[labeled]; end+1 < len(stmts) && stmts[end+1].Pos() <= last; {
+				end++
+			}
+		}
+		if labeled, ok := stmts[index].(*ast.LabeledStmt); !ok || l.gotoLoops[labeled] == token.NoPos {
+			l.stmt(stmts[index])
+			continue
+		}
+		loop := stmts[index : end+1]
+		l.settle(stmts[index], func() {
+			for _, stmt := range loop {
+				l.stmt(stmt)
+			}
+		})
+		index = end
+	}
+}
+
+func collectTargetLocals(value any, ids map[int]bool) {
+	switch value := value.(type) {
+	case []ir.Place:
+		for _, place := range value {
+			collectLocalIDsPlace(place, ids)
+		}
+	case lowerValue:
+		collectValueLocals(value, ids)
+	case *staticCallable:
+		collectCallableLocals(value, ids, map[*staticCallable]bool{})
+	}
+}
+
+// collectValueLocals collects the storage of a value itself, not what its
+// pointers refer to.
+func collectValueLocals(value lowerValue, ids map[int]bool) {
+	for _, slot := range value.slots {
+		collectLocalIDsExpr(slot, ids)
+	}
+	for _, place := range value.places {
+		collectLocalIDsPlace(place, ids)
+	}
+	if value.pointer != nil {
+		collectValueLocals(value.pointer.tag, ids)
+	}
+	if value.aggregatePointer != nil {
+		collectValueLocals(value.aggregatePointer.tag, ids)
+	}
+	if value.containerVariant != nil {
+		collectValueLocals(value.containerVariant.tag, ids)
+	}
+	if value.interface_ != nil {
+		collectValueLocals(value.interface_.tag, ids)
+		for _, payload := range value.interface_.alternatives {
+			collectValueLocals(payload, ids)
+		}
+	}
+	if value.persistentPointer != nil {
+		collectValueLocals(value.persistentPointer.handle, ids)
+	}
+	if value.aggregate != nil {
+		for _, field := range value.aggregate.fields {
+			collectValueLocals(field, ids)
+		}
+	}
+	if container := value.container; container != nil {
+		if container.dataLocal != nil {
+			ids[container.dataLocal.ID] = true
+		}
+		if container.memoryBaseExpr != nil {
+			collectLocalIDsExpr(container.memoryBaseExpr, ids)
+		}
+		if container.memoryEntity != nil {
+			collectLocalIDsExpr(container.memoryEntity, ids)
+		}
+	}
+	if value.callable != nil {
+		collectCallableLocals(value.callable, ids, map[*staticCallable]bool{})
+	}
+	if value.callableArray != nil {
+		for _, element := range value.callableArray.elements {
+			collectCallableLocals(element, ids, map[*staticCallable]bool{})
+		}
+	}
+}
+
+func collectCallableLocals(callable *staticCallable, ids map[int]bool, visited map[*staticCallable]bool) {
+	if callable == nil || visited[callable] {
+		return
+	}
+	visited[callable] = true
+	collectValueLocals(callable.tag, ids)
+	if callable.receiver != nil {
+		collectValueLocals(callable.receiver.value, ids)
+		collectCallableLocals(callable.receiver.callable, ids, visited)
+	}
+	for _, value := range callable.captures {
+		collectValueLocals(value, ids)
+	}
+	for _, captured := range callable.callables {
+		collectCallableLocals(captured, ids, visited)
+	}
+}
+
+// adopt gives a variable its own copy of the run-time indexes in an address.
+// The indexes belong to the statement that computed the address and change when
+// it runs again. split lists the indexes of a target and rebuilds it with others.
+func adopt[T any](l *lowerer, variant *finiteVariant[T], value T, split func(T) ([]ir.Expr, func([]ir.Expr) T), same func(T, T) bool, node ast.Node) T {
+	indexes, rebuild := split(value)
+	outlives, dynamic := l.outlives(variant.history), false
+	for _, index := range indexes {
+		if _, constant := index.(ir.Const); !constant {
+			dynamic = dynamic || outlives || l.readsIndexCell(index)
+		}
+	}
+	if !dynamic {
+		return value
+	}
+	for _, candidate := range variant.alternatives {
+		known, _ := split(candidate)
+		cells, sources, ok := l.matchIndexCells(known, indexes)
+		if !ok || !same(candidate, rebuild(known)) {
+			continue
+		}
+		if len(cells) > 1 {
+			for position, source := range sources {
+				sources[position] = l.materialize("pointer.index", scalarValue(source, types.Typ[types.Int]), node).slots[0]
+			}
+		}
+		for position, cell := range cells {
+			l.store(cell, scalarValue(sources[position], types.Typ[types.Int]), node)
+		}
+		return candidate
+	}
+	owned := make([]ir.Expr, len(indexes))
+	for position, index := range indexes {
+		owned[position] = index
+		if _, constant := index.(ir.Const); constant {
+			continue
+		}
+		known := 0
+		for known < position && !reflect.DeepEqual(indexes[known], index) {
+			known++
+		}
+		if known < position {
+			owned[position] = owned[known]
+			continue
+		}
+		cell := l.own(variant.history, func() lowerValue { return l.alloc("pointer.index", types.Typ[types.Int]) })
+		l.store(cell, scalarValue(index, types.Typ[types.Int]), node)
+		if l.indexCells == nil {
+			l.indexCells = map[int]bool{}
+		}
+		l.indexCells[cell.places[0].(ir.LocalPlace).ID] = true
+		owned[position] = cell.slots[0]
+	}
+	return rebuild(owned)
+}
+
+func (l *lowerer) adoptPlaces(variant *finiteVariant[[]ir.Place], places []ir.Place, node ast.Node) []ir.Place {
+	return adopt(l, variant, places, splitPlaces, samePlaces, node)
+}
+
+func (l *lowerer) adoptPersistentPointer(variant *finiteVariant[lowerValue], value lowerValue, node ast.Node) lowerValue {
+	if value.persistentPointer == nil || len(value.persistentPointer.handle.slots) != 1 {
+		return value
+	}
+	split := func(value lowerValue) ([]ir.Expr, func([]ir.Expr) lowerValue) {
+		if value.persistentPointer == nil {
+			return nil, nil
+		}
+		return value.persistentPointer.handle.slots, func(indexes []ir.Expr) lowerValue {
+			pointer := *value.persistentPointer
+			pointer.handle.slots, pointer.handle.places = indexes, loadedPlaces(indexes)
+			pointer.owned = false
+			value.persistentPointer = &pointer
+			return value
+		}
+	}
+	same := func(left, right lowerValue) bool {
+		return left.persistentPointer.storage == right.persistentPointer.storage && left.persistentPointer.target == right.persistentPointer.target
+	}
+	return adopt(l, variant, value, split, same, node)
+}
+
+func (l *lowerer) adoptContainer(variant *finiteVariant[lowerValue], value lowerValue, node ast.Node) lowerValue {
+	split := func(value lowerValue) ([]ir.Expr, func([]ir.Expr) lowerValue) {
+		container := *value.container
+		indexes, places := splitPlaces(value.places)
+		if container.memoryBaseExpr != nil {
+			indexes = append(indexes, container.memoryBaseExpr)
+		}
+		if container.memoryEntity != nil {
+			indexes = append(indexes, container.memoryEntity)
+		}
+		return indexes, func(indexes []ir.Expr) lowerValue {
+			if container.memoryEntity != nil {
+				container.memoryEntity = indexes[len(indexes)-1]
+				indexes = indexes[:len(indexes)-1]
+			}
+			if container.memoryBaseExpr != nil {
+				container.memoryBaseExpr = indexes[len(indexes)-1]
+				indexes = indexes[:len(indexes)-1]
+			}
+			value.places = places(indexes)
+			value.slots = make([]ir.Expr, len(value.places))
+			for slot, place := range value.places {
+				value.slots[slot] = ir.Load{Place: place}
+			}
+			value.container = &container
+			return value
+		}
+	}
+	return adopt(l, variant, value, split, sameContainerBacking, node)
+}
+
+func splitPlaces(places []ir.Place) ([]ir.Expr, func([]ir.Expr) []ir.Place) {
+	var indexes []ir.Expr
+	for _, place := range places {
+		if index, _ := placeIndex(place); index != nil {
+			indexes = append(indexes, index)
+		}
+	}
+	return indexes, func(indexes []ir.Expr) []ir.Place {
+		result := append([]ir.Place(nil), places...)
+		next := 0
+		for slot, place := range places {
+			if index, rebuild := placeIndex(place); index != nil {
+				result[slot] = rebuild(indexes[next])
+				next++
+			}
+		}
+		return result
+	}
+}
+
+func loadedPlaces(slots []ir.Expr) []ir.Place {
+	places := make([]ir.Place, len(slots))
+	for slot, value := range slots {
+		load, ok := value.(ir.Load)
+		if !ok {
+			return nil
+		}
+		places[slot] = load.Place
+	}
+	return places
+}
+
+func placeIndex(place ir.Place) (ir.Expr, func(ir.Expr) ir.Place) {
+	switch place := place.(type) {
+	case ir.IndexedLocalPlace:
+		return place.Index, func(index ir.Expr) ir.Place { place.Index = index; return place }
+	case ir.MemoryPlace:
+		return place.Index, func(index ir.Expr) ir.Place { place.Index = index; return place }
+	}
+	return nil, nil
+}
+
+func (l *lowerer) readsIndexCell(index ir.Expr) bool {
+	if len(l.indexCells) == 0 {
+		return false
+	}
+	ids := map[int]bool{}
+	collectLocalIDsExpr(index, ids)
+	for id := range ids {
+		if l.indexCells[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// matchIndexCells pairs the cells that hold the indexes of a known target with
+// the indexes to store in them.
+func (l *lowerer) matchIndexCells(known, indexes []ir.Expr) ([]lowerValue, []ir.Expr, bool) {
+	if len(known) != len(indexes) {
+		return nil, nil, false
+	}
+	var cells []lowerValue
+	var sources []ir.Expr
+	for position, index := range indexes {
+		if _, constant := index.(ir.Const); constant {
+			if !reflect.DeepEqual(known[position], index) {
+				return nil, nil, false
+			}
+			continue
+		}
+		load, ok := known[position].(ir.Load)
+		if !ok {
+			return nil, nil, false
+		}
+		local, ok := load.Place.(ir.LocalPlace)
+		if !ok || !l.indexCells[local.ID] {
+			return nil, nil, false
+		}
+		paired := -1
+		for candidate, cell := range cells {
+			if samePlace(cell.places[0], local) {
+				paired = candidate
+			}
+		}
+		if paired >= 0 {
+			if !reflect.DeepEqual(sources[paired], index) {
+				return nil, nil, false
+			}
+			continue
+		}
+		cells = append(cells, lowerValue{type_: types.Typ[types.Int], slots: []ir.Expr{load}, places: []ir.Place{local}})
+		sources = append(sources, index)
+	}
+	return cells, sources, len(cells) != 0
+}
+
+// adoptReceiver gives a function variable its own copy of a bound receiver. The
+// receiver belongs to the method value expression and changes when it runs again.
+func (l *lowerer) adoptReceiver(destination, source *staticCallable, node ast.Node) *staticCallable {
+	if source.receiver == nil || source.receiver.callable != nil || source.function == nil || source.intrinsic != nil || !l.outlives(destination.history) {
+		return source
+	}
+	for _, candidate := range destination.alternatives {
+		if candidate.ownsReceiver && candidate.function == source.function && sameTypeSubstitutions(candidate.substitutions, source.substitutions) {
+			l.storeDescriptor(candidate.receiver.value, source.receiver.value, node)
+			return candidate
+		}
+	}
+	value := l.own(destination.history, func() lowerValue {
+		return l.newDescriptorCell("bound.receiver", source.receiver.value.type_, node)
+	})
+	l.storeDescriptor(value, source.receiver.value, node)
+	owned := *source
+	owned.receiver = &callArgument{value: value}
+	owned.ownsReceiver = true
+	return &owned
+}
+
+// freezePlaces copies the indexes a pointer variable owns, because the variable
+// can be assigned again while an address derived from it is still in use.
+func (l *lowerer) freezePlaces(places []ir.Place, node ast.Node) []ir.Place {
+	indexes, rebuild := splitPlaces(places)
+	frozen := false
+	copies := append([]ir.Expr(nil), indexes...)
+	for position, index := range indexes {
+		if !l.readsIndexCell(index) {
+			continue
+		}
+		known := 0
+		for known < position && !reflect.DeepEqual(indexes[known], index) {
+			known++
+		}
+		if known < position {
+			copies[position] = copies[known]
+		} else {
+			copies[position] = l.materialize("pointer.index", scalarValue(index, types.Typ[types.Int]), node).slots[0]
+		}
+		frozen = true
+	}
+	if !frozen {
+		return places
+	}
+	return rebuild(copies)
+}
+
+// sameAddress compares two addresses at run time when an index decides.
+func (l *lowerer) sameAddress(left, right []ir.Place, node ast.Node) ir.Expr {
+	if samePlaces(left, right) {
+		return ir.Const{Value: 1}
+	}
+	if len(left) == 0 || len(left) != len(right) {
+		return nil
+	}
+	leftBase, leftOffset, leftDynamic := l.placeOffset(left[0], node)
+	rightBase, rightOffset, rightDynamic := l.placeOffset(right[0], node)
+	if leftBase != rightBase || !leftDynamic && !rightDynamic && leftOffset != rightOffset {
+		return nil
+	}
+	return l.pure(resource.RuntimeFunctionEqual, node, leftOffset, rightOffset)
+}
+
+func (l *lowerer) placeOffset(place ir.Place, node ast.Node) (base any, offset ir.Expr, dynamic bool) {
+	linear := func(index ir.Expr, stride, offset int) (ir.Expr, bool) {
+		if value, constant := index.(ir.Const); constant {
+			return ir.Const{Value: value.Value*float64(stride) + float64(offset)}, false
+		}
+		result := index
+		if stride != 1 {
+			result = l.pure(resource.RuntimeFunctionMultiply, node, result, ir.Const{Value: float64(stride)})
+		}
+		if offset != 0 {
+			result = l.pure(resource.RuntimeFunctionAdd, node, result, ir.Const{Value: float64(offset)})
+		}
+		return result, true
+	}
+	switch place := place.(type) {
+	case ir.LocalPlace:
+		return place.ID, ir.Const{Value: float64(place.Offset)}, false
+	case ir.IndexedLocalPlace:
+		offset, dynamic := linear(place.Index, place.Stride, place.Base+place.Offset)
+		return place.ID, offset, dynamic
+	case ir.MemoryPlace:
+		stride := place.Stride
+		if stride == 0 {
+			stride = 1
+		}
+		offset, dynamic := linear(place.Index, stride, place.Offset)
+		return place.Storage, offset, dynamic
+	}
+	return nil, nil, false
+}
+
+// detachTargets copies a pointer or container read from a variable that an
+// earlier target of the same assignment is about to change.
+func (l *lowerer) detachTargets(name string, value lowerValue, targets []ast.Expr, destinations []lowerValue, node ast.Node) lowerValue {
+	for index, target := range targets {
+		destination := destinations[index]
+		if identifier, ok := target.(*ast.Ident); ok {
+			destination, _ = l.lookup(l.pkg.TypesInfo.ObjectOf(identifier))
+		}
+		switch {
+		case value.pointer != nil && value.pointer == destination.pointer:
+			return l.copyPointerValue(name, value, node)
+		case value.aggregatePointer != nil && value.aggregatePointer == destination.aggregatePointer:
+			return l.copyAggregatePointerValue(name, value, node)
+		case value.containerVariant != nil && value.containerVariant == destination.containerVariant:
+			return l.copyContainerValue(name, value, node)
+		}
+	}
+	return value
+}
+
+func (l *lowerer) loopVariables(statement *ast.ForStmt) []types.Object {
+	assignment, ok := statement.Init.(*ast.AssignStmt)
+	if !ok || assignment.Tok != token.DEFINE {
+		return nil
+	}
+	var variables []types.Object
+	for _, target := range assignment.Lhs {
+		if identifier, ok := target.(*ast.Ident); ok {
+			variables = append(variables, l.pkg.TypesInfo.Defs[identifier])
+		}
+	}
+	return variables
+}
+
+// copyPointerVariable copies a pointer into a new variable. A pointer read from
+// level memory is normally kept as the number stored there; a variable that is
+// assigned again gets a set of targets, so it can refer to any variable later.
+func (l *lowerer) copyPointerVariable(object types.Object, name string, source lowerValue, node ast.Node) lowerValue {
+	if source.persistentPointer != nil && l.frames[len(l.frames)-1].reboundValues[object] {
+		source = l.finitePersistentPointer(source, node)
+	}
+	return l.copyPointerValue(name, source, node)
+}

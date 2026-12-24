@@ -15,7 +15,8 @@ import (
 // Expected values come from the EnginePlayData that the official
 // @sonolus/sonolus.js@9.7.5 with sonolus.js-compiler@1.8.5 (9840015) builds for
 // the same callback, except RangeFuncReturn which checks Go-only range-over-func
-// loop returns. Slots follow levelMemory in testdata/jsparity; output slots 6..10
+// loop returns, and the cases from PointerRebind on, which check Go pointers and
+// have no sonolus.js counterpart. Slots follow levelMemory in testdata/jsparity; output slots 6..10
 // are pre-filled with 999.
 var jsParityCases = []struct {
 	archetype string
@@ -84,6 +85,32 @@ var jsParityCases = []struct {
 	{"IdxWriteConst", map[int]float64{0: 2}, map[int]float64{6: 0}},
 	{"MovedPastLog", map[int]float64{0: 2}, map[int]float64{6: math.NaN()}},
 	{"MovedPastCall", map[int]float64{0: 2}, map[int]float64{6: math.NaN()}},
+	{"PointerFieldAddr", map[int]float64{0: 3}, map[int]float64{6: 5, 7: 9, 8: 7, 9: 6}},
+	{"RecvPointerField", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 5, 8: 5}},
+	{"RecvMixedField", map[int]float64{0: 3}, map[int]float64{6: 6, 7: 4, 8: 5, 9: 8, 10: 5}},
+	{"CompoundCall", map[int]float64{0: 3, 1: 5}, map[int]float64{4: 6, 6: 4, 7: 2}},
+	{"BlankClosure", map[int]float64{0: 3}, map[int]float64{6: 3}},
+	{"SpreadCall", map[int]float64{0: 3}, map[int]float64{6: 32, 7: 3, 8: 5, 9: 2}},
+	{"PointerCompound", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 5, 8: 4, 9: 4}},
+	{"MixedCompound", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 9, 8: 11, 9: 7}},
+	{"PointerIndex", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 2, 7: 9, 8: 10}},
+	{"PointerRebind", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 7, 9: 3}},
+	{"LoopPointers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 4, 9: 7, 10: 33}},
+	{"LoopValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 7, 8: 13, 9: 4, 10: 7}},
+	{"LoopReturns", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 13, 7: 16}},
+	{"LoopSort", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 1}},
+	{"PointerSwap", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 5, 9: 3}},
+	{"PointerCompare", map[int]float64{0: 1}, map[int]float64{6: 1, 7: 0, 8: 1, 9: 0}},
+	{"LevelPointers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 5, 9: 3}},
+	{"PointerGrid", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 4, 7: 5, 8: 8, 9: 2}},
+	{"ElementFields", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 4, 7: 5, 8: 7, 9: 9, 10: 2}},
+	{"PointerResults", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 5, 8: 7, 9: 10}},
+	{"EmptyAddress", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 4, 7: 4, 8: 4, 9: 4}},
+	{"LevelPointerFields", map[int]float64{0: 3, 1: 7}, map[int]float64{6: 4, 7: 6, 8: 8}},
+	{"LoopEnds", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 5, 9: 6}},
+	{"AssertionFails", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 6, 9: 2}},
+	{"LevelPointerCopies", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 11, 8: 6, 9: 6, 10: 5}},
+	{"SelfPointer", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 4, 8: 6}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
@@ -117,7 +144,7 @@ func TestJSParity(t *testing.T) {
 	for _, test := range jsParityCases {
 		for _, level := range allLevels {
 			t.Run(test.archetype+"/"+level.String(), func(t *testing.T) {
-				mem := make([]float64, 16)
+				mem := make([]float64, 22)
 				for slot := 6; slot <= 10; slot++ {
 					mem[slot] = 999
 				}

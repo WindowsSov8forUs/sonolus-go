@@ -852,3 +852,646 @@ func (*MovedPastCall) UpdateSequential() {
 	h := func() float64 { z = q * 2; return 0 }
 	Mem.O0 = h()*(Mem.A1/Mem.N0) + native.Set(2000, 14, 1) + z
 }
+
+type plainPart struct{ X float64 }
+
+type noData struct{}
+
+func (*noData) add(x float64) float64 { return x + 1 }
+
+type mixedWhole struct {
+	K    float64
+	Part plainPart
+	List [2]plainPart
+	Next *float64
+	None noData
+	Nils [2]noData
+}
+
+type PointerFieldAddr struct {
+	play.Archetype `archetype:"name=PointerFieldAddr"`
+}
+
+func (*PointerFieldAddr) UpdateSequential() {
+	whole, other := mixedWhole{Part: plainPart{Mem.A0}}, mixedWhole{}
+	pt := func() *mixedWhole { return &whole }
+	x := &pt().Part.X
+	*x += 2
+	Mem.O0 = whole.Part.X
+	current := pt()
+	add := func(x *float64, by float64) { current = &other; *x += by }
+	add(&current.Part.X, 4)
+	Mem.O1 = whole.Part.X
+	key := &pt().K
+	*key = 7
+	Mem.O2 = whole.K
+	i := int(Mem.A1) + 1
+	element := &pt().List[i]
+	element.X = 6
+	Mem.O3 = whole.List[1].X
+}
+
+type recvOuter struct{ V plainPart }
+
+func (v *plainPart) inc() float64 { v.X += 1; return v.X }
+
+func (v *plainPart) twice() float64 { return v.X * 2 }
+
+type RecvPointerField struct {
+	play.Archetype `archetype:"name=RecvPointerField"`
+}
+
+func (*RecvPointerField) UpdateSequential() {
+	o := recvOuter{V: plainPart{Mem.A0}}
+	pt := func() *recvOuter { return &o }
+	Mem.O0 = pt().V.inc()
+	f := pt().V.inc
+	Mem.O1 = f()
+	Mem.O2 = o.V.X
+}
+
+type RecvMixedField struct {
+	play.Archetype `archetype:"name=RecvMixedField"`
+}
+
+func (*RecvMixedField) UpdateSequential() {
+	whole := mixedWhole{Part: plainPart{Mem.A0}}
+	pt := func() *mixedWhole { return &whole }
+	Mem.O0 = pt().Part.twice()
+	Mem.O1 = pt().Part.inc()
+	f := pt().Part.inc
+	f()
+	Mem.O2 = whole.Part.X
+	i := int(Mem.A1) + 1
+	whole.List[1].X = 7
+	Mem.O3 = pt().List[i].inc()
+	Mem.O4 = pt().None.add(1) + pt().Nils[i].add(2)
+}
+
+type CompoundCall struct {
+	play.Archetype `archetype:"name=CompoundCall"`
+}
+
+func (*CompoundCall) UpdateSequential() {
+	u := Mem.A0
+	setU := func(a float64) float64 { u = a; return 1 }
+	u += setU(Mem.A1)
+	Mem.O0 = u
+	v := sonolus.NewVec2(Mem.A0, 1)
+	setX := func(a float64) float64 { v.X = a; return 1 }
+	v.X -= setX(Mem.A1)
+	Mem.O1 = v.X
+	Mem.S0 = Mem.A0
+	setS := func(a float64) float64 { Mem.S0 = a; return 1 }
+	Mem.S0 += setS(Mem.A1)
+}
+
+type BlankClosure struct {
+	play.Archetype `archetype:"name=BlankClosure"`
+}
+
+func (*BlankClosure) UpdateSequential() {
+	f := func(x float64) float64 { return x + 1 }
+	_ = f
+	_ = k
+	Mem.O0 = Mem.A0
+}
+
+type SpreadCall struct {
+	play.Archetype `archetype:"name=SpreadCall"`
+}
+
+func (*SpreadCall) UpdateSequential() {
+	pair := func(x float64) (float64, float64) { return x, 2 }
+	join := func(x, y float64) float64 { return x*10 + y }
+	sum := func(values ...float64) float64 {
+		total := 0.0
+		for _, value := range values {
+			total += value
+		}
+		return total
+	}
+	Mem.O0 = join(pair(Mem.A0))
+	Mem.O1 = math.Max(pair(Mem.A0))
+	Mem.O2 = sum(pair(Mem.A0))
+	Mem.O3 = min(pair(Mem.A0))
+}
+
+type linkedField struct {
+	X    float64
+	Next *float64
+}
+
+type linkedOuter struct{ V linkedField }
+
+func (v *linkedField) inc() float64 { v.X += 1; return v.X }
+
+type PointerCompound struct {
+	play.Archetype `archetype:"name=PointerCompound"`
+}
+
+func (*PointerCompound) UpdateSequential() {
+	o := linkedField{Mem.A0, nil}
+	pt := func() *linkedField { return &o }
+	pt().X += 1
+	Mem.O0 = o.X
+	pt().X++
+	Mem.O1 = o.X
+	nested := linkedOuter{V: linkedField{Mem.A0, nil}}
+	outer := func() *linkedOuter { return &nested }
+	Mem.O2 = outer().V.inc()
+	Mem.O3 = nested.V.X
+}
+
+type MixedCompound struct {
+	play.Archetype `archetype:"name=MixedCompound"`
+}
+
+func (*MixedCompound) UpdateSequential() {
+	whole := mixedWhole{Part: plainPart{Mem.A0}}
+	pt := func() *mixedWhole { return &whole }
+	pt().Part.X++
+	Mem.O0 = whole.Part.X
+	i := int(Mem.A1) + 1
+	pt().List[i].X = 5
+	pt().List[i].X += whole.Part.X
+	Mem.O1 = whole.List[1].X
+	pt().List[0] = plainPart{11}
+	Mem.O2 = whole.List[0].X
+	pt().K += 7
+	Mem.O3 = whole.K
+}
+
+type PointerIndex struct {
+	play.Archetype `archetype:"name=PointerIndex"`
+}
+
+func (*PointerIndex) UpdateSequential() {
+	values := [2]linkedField{{Mem.A0, nil}, {Mem.A1, nil}}
+	pt := func() *[2]linkedField { return &values }
+	i := int(Mem.A1)
+	pt()[i].X -= 2
+	pt()[0].X += pt()[i].X
+	Mem.O0 = values[0].X
+	x := &pt()[i].X
+	*x += 10
+	Mem.O1 = pt()[1].X
+	Mem.O2 = pt()[i].inc()
+}
+
+func (v *linkedField) follow(other *linkedField) float64 { v = other; v.X += 1; return v.X }
+
+type PointerRebind struct {
+	play.Archetype `archetype:"name=PointerRebind"`
+}
+
+func (*PointerRebind) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	q := &a
+	q = &b
+	q.X += 1
+	Mem.O0 = a.X
+	Mem.O1 = b.X
+	Mem.O2 = a.follow(&b)
+	Mem.O3 = a.X
+}
+
+type LoopPointers struct {
+	play.Archetype `archetype:"name=LoopPointers"`
+}
+
+func (*LoopPointers) UpdateSequential() {
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	p := &a
+	for i := 0; i < 3; i++ {
+		p.X += 1
+		p = &b
+	}
+	Mem.O0, Mem.O1 = a.X, b.X
+	c, d := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	q := &c
+	for range 3 {
+		q.X += 1
+		q = &d
+	}
+	Mem.O2, Mem.O3 = c.X, d.X
+	// A pointer to an element keeps its index when the index changes.
+	list := [3]plainPart{{1}, {2}, {3}}
+	last := &list[0]
+	for i := range 3 {
+		last.X += 10
+		last = &list[i]
+	}
+	Mem.O4 = list[0].X + list[1].X
+}
+
+type counter interface{ inc() float64 }
+
+type LoopValues struct {
+	play.Archetype `archetype:"name=LoopValues"`
+}
+
+func (*LoopValues) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	var value counter = &a
+	call := a.inc
+	for range 2 {
+		value.inc()
+		call()
+		value = &b
+		call = b.inc
+	}
+	Mem.O0, Mem.O1 = a.X, b.X
+	first, second := sonolus.NewVarArray[float64](2), sonolus.NewVarArray[float64](2)
+	first.Append(Mem.A0)
+	second.Append(Mem.A1)
+	list, sum := first, 0.0
+	for range 3 {
+		sum += list.Get(0)
+		list = second
+	}
+	Mem.O2 = sum
+	c, d := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	p, i := &c, 0
+again:
+	p.X += 1
+	p = &d
+	if i++; i < 3 {
+		goto again
+	}
+	Mem.O3, Mem.O4 = c.X, d.X
+}
+
+type LoopReturns struct {
+	play.Archetype `archetype:"name=LoopReturns"`
+}
+
+func (*LoopReturns) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	last := func() func() float64 {
+		p := &a
+		for i := range 3 {
+			if i == 2 {
+				return p.inc
+			}
+			p.X += 10
+			p = &b
+		}
+		return a.inc
+	}()
+	last()
+	Mem.O0, Mem.O1 = a.X, b.X
+}
+
+type LoopSort struct {
+	play.Archetype `archetype:"name=LoopSort"`
+}
+
+func (*LoopSort) UpdateSequential() {
+	list := sonolus.NewVarArray[float64](3)
+	list.Append(3)
+	list.Append(2)
+	list.Append(1)
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	p := &a
+	list.SortFunc(func(x, y float64) bool {
+		p.X += 1
+		p = &b
+		return x < y
+	})
+	// Only the first comparison sees a; how many follow is up to the sort.
+	Mem.O0, Mem.O1, Mem.O2 = a.X, min(b.X-Mem.A1, 1), list.Get(0)
+}
+
+type PointerSwap struct {
+	play.Archetype `archetype:"name=PointerSwap"`
+}
+
+func (*PointerSwap) UpdateSequential() {
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	p, q := &a, &b
+	p, q = q, p
+	p.X += 2
+	q.X += 1
+	Mem.O0, Mem.O1 = a.X, b.X
+	first, second := sonolus.NewVarArray[float64](1), sonolus.NewVarArray[float64](1)
+	first.Append(Mem.A0)
+	second.Append(Mem.A1)
+	left, right := first, second
+	left, right = right, left
+	Mem.O2, Mem.O3 = left.Get(0), right.Get(0)
+}
+
+type PointerCompare struct {
+	play.Archetype `archetype:"name=PointerCompare"`
+}
+
+func (*PointerCompare) UpdateSequential() {
+	list := [3]plainPart{{1}, {2}, {3}}
+	i := int(Mem.A0)
+	p := &list[i]
+	number := func(equal bool) float64 {
+		if equal {
+			return 1
+		}
+		return 0
+	}
+	Mem.O0 = number(p == &list[1])
+	Mem.O1 = number(p == &list[2])
+	Mem.O2 = number(p == &list[i])
+	i++
+	Mem.O3 = number(p == &list[i])
+}
+
+type LevelPointers struct {
+	play.Archetype `archetype:"name=LevelPointers"`
+}
+
+func (*LevelPointers) UpdateSequential() {
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	Pointers.Current, Pointers.Other = &Pointers.First, &Pointers.Second
+	p := Pointers.Current
+	for range 3 {
+		p.X += 1
+		p = Pointers.Other
+	}
+	Mem.O0, Mem.O1 = Pointers.First.X, Pointers.Second.X
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1 - 1}
+	local := plainPart{Mem.A1}
+	q := Pointers.Current
+	if Mem.A0 > 0 {
+		q = &local
+	}
+	Mem.O2, Mem.O3 = q.X, Pointers.First.X
+}
+
+type paired struct{ X, Y float64 }
+
+type PointerGrid struct {
+	play.Archetype `archetype:"name=PointerGrid"`
+}
+
+func (*PointerGrid) UpdateSequential() {
+	grid := [2][2]plainPart{{{Mem.A0}, {Mem.A0}}, {{Mem.A0}, {Mem.A0}}}
+	i := int(Mem.A1)
+	p := &grid
+	p[1][i].X += 1
+	p[i][0].X += 2
+	Mem.O0, Mem.O1 = grid[1][1].X, grid[1][0].X
+	x := &p[i][i].X
+	*x *= 2
+	Mem.O2 = grid[1][1].X
+	nodes := [2]paired{{1, 1}, {1, 1}}
+	q := &nodes
+	q[i].Y += 1
+	Mem.O3 = nodes[1].Y
+}
+
+type ElementFields struct {
+	play.Archetype `archetype:"name=ElementFields"`
+}
+
+func (*ElementFields) UpdateSequential() {
+	list := [2]linkedField{{Mem.A0, nil}, {Mem.A0, nil}}
+	i := int(Mem.A1)
+	list[i].X += 1
+	Mem.O0 = list[1].X
+	list[i].X++
+	Mem.O1 = list[1].X
+	parts := [2]mixedWhole{}
+	parts[i].List[i].X += 7
+	Mem.O2 = parts[1].List[1].X
+	outers := [2]linkedOuter{}
+	outers[i].V.X += 9
+	Mem.O3 = outers[1].V.X
+	p := &parts
+	p[i].Part.X += 2
+	Mem.O4 = parts[1].Part.X
+}
+
+type PointerResults struct {
+	play.Archetype `archetype:"name=PointerResults"`
+}
+
+func (*PointerResults) UpdateSequential() {
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	pick := func(first bool) (*plainPart, float64) {
+		if first {
+			return &a, 2
+		}
+		return &b, 5
+	}
+	p, x := pick(Mem.A0 > 0)
+	p.X += x
+	Mem.O0, Mem.O1 = a.X, b.X
+	add := func(part *plainPart, x float64) { part.X += x }
+	add(pick(Mem.A0 > 0))
+	Mem.O2 = a.X
+	add(pick(Mem.A0 < 0))
+	Mem.O3 = b.X
+}
+
+type EmptyAddress struct {
+	play.Archetype `archetype:"name=EmptyAddress"`
+}
+
+func (*EmptyAddress) UpdateSequential() {
+	var none noData
+	p := &none
+	Mem.O0 = p.add(Mem.A0)
+	whole := mixedWhole{}
+	q := &whole.None
+	Mem.O1 = q.add(Mem.A0)
+	pt := func() *mixedWhole { return &whole }
+	nils := &pt().Nils
+	Mem.O2 = nils[int(Mem.A1)].add(Mem.A0)
+	var adder interface{ add(float64) float64 } = &none
+	Mem.O3 = adder.add(Mem.A0)
+}
+
+type LevelPointerFields struct {
+	play.Archetype `archetype:"name=LevelPointerFields"`
+}
+
+// Only the target a pointer refers to has to be set.
+func (*LevelPointerFields) UpdateSequential() {
+	Pointers.Head.X, Pointers.Tail.X = Mem.A0, Mem.A1
+	link := &Pointers.Head
+	if Mem.A0 > Mem.A1 {
+		link = Pointers.Link
+	}
+	value := &link.X
+	*value += 1
+	Mem.O0 = Pointers.Head.X
+	Pointers.Link = &Pointers.Tail
+	for i := range 3 {
+		value := &link.X
+		*value += 1
+		if i == 1 {
+			link = Pointers.Link
+		}
+	}
+	Mem.O1, Mem.O2 = Pointers.Head.X, Pointers.Tail.X
+}
+
+type LoopEnds struct {
+	play.Archetype `archetype:"name=LoopEnds"`
+}
+
+// Every loop ends in the pass whose variable is kept.
+func (*LoopEnds) UpdateSequential() {
+	zero := plainPart{}
+	best, found := &zero, false
+	for i := 0; i < 4 && !found; i++ {
+		part := plainPart{Mem.A0 + float64(i)}
+		if part.X > best.X+3 {
+			best, found = &part, true
+		}
+	}
+	Mem.O0 = best.X
+	var first *plainPart
+	for i := 0; first == nil && i < 4; i++ {
+		part := plainPart{Mem.A1 + float64(i)}
+		if part.X > 6 {
+			first = &part
+		}
+	}
+	if first != nil {
+		Mem.O1 = first.X
+	}
+	last, state := &zero, 0
+	for i := 0; state < 2 && i < 4; i++ {
+		parts := [2]plainPart{{Mem.A0}, {Mem.A1}}
+		if parts[i%2].X > last.X+3 {
+			state = 2
+			last = &parts[i%2]
+		}
+	}
+	Mem.O2 = last.X
+	next := &zero
+	for i := 0; i < 4; i++ {
+		part := plainPart{Mem.A0 + float64(i)}
+		large := part.X > next.X+5
+		if large {
+			next = &part
+		}
+		if large {
+			break
+		}
+	}
+	Mem.O3 = next.X
+}
+
+type steppedField struct{ Step, X float64 }
+
+func (v *steppedField) inc() float64 { v.X += v.Step; return v.X }
+
+type AssertionFails struct {
+	play.Archetype `archetype:"name=AssertionFails"`
+}
+
+func (*AssertionFails) UpdateSequential() {
+	a, b := linkedField{Mem.A0, nil}, steppedField{1, Mem.A1}
+	var value counter = &a
+	if stepped, ok := value.(*steppedField); ok {
+		stepped.X += 10
+	}
+	Mem.O0 = value.inc()
+	stepped, ok := value.(*steppedField)
+	if stepped == nil && !ok {
+		Mem.O1 = 1
+	}
+	value = &b
+	if stepped, ok := value.(*steppedField); ok {
+		stepped.inc()
+	}
+	Mem.O2 = b.X
+	Mem.O3 = 0
+	for i := range 3 {
+		if i == 1 {
+			value = &a
+		}
+		if _, ok := value.(*linkedField); !ok {
+			continue
+		}
+		Mem.O3 += 1
+	}
+}
+
+func (part *plainPart) leave() *plainPart {
+	Pointers.Current = &Pointers.Second
+	part.X += 1
+	return part
+}
+
+func currentPart() (*plainPart, float64) { return Pointers.Current, 1 }
+
+type LevelPointerCopies struct {
+	play.Archetype `archetype:"name=LevelPointerCopies"`
+}
+
+// Level memory points elsewhere before each value read from it is used.
+func (*LevelPointerCopies) UpdateSequential() {
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	Pointers.Current = &Pointers.First
+	Pointers.Current.leave().X += 1
+	Pointers.Current = &Pointers.First
+	part, step := currentPart()
+	Pointers.Current = &Pointers.Second
+	part.X += step
+	Pointers.Current = &Pointers.First
+	leave := func(parts ...*plainPart) {
+		Pointers.Current = &Pointers.Second
+		parts[0].X += 1
+	}
+	leave(Pointers.Current)
+	Pointers.Current = &Pointers.First
+	func() {
+		defer func(part *plainPart) { part.X += 1 }(Pointers.Current)
+		Pointers.Current = &Pointers.Second
+	}()
+	Mem.O0 = Pointers.First.X
+	Pointers.Current, Pointers.Other = &Pointers.First, &Pointers.Second
+	Pointers.Current, Pointers.Other = Pointers.Other, Pointers.Current
+	Pointers.Current.X += 1
+	Pointers.Other.X += 3
+	Mem.O1, Mem.O2 = Pointers.First.X, Pointers.Second.X
+
+	Pointers.Head.X, Pointers.Tail.X = Mem.A0, Mem.A1
+	Pointers.Link = &Pointers.Head
+	link := Pointers.Link
+	var later *linkedField
+	if Mem.A0 < Mem.A1 {
+		later = Pointers.Link
+	}
+	Pointers.Link = &Pointers.Tail
+	link.X += 1
+	later.X += 1
+	Pointers.Counter = &Pointers.Head
+	switch counter := Pointers.Counter.(type) {
+	case *linkedField:
+		Pointers.Counter = &Pointers.Tail
+		counter.X += 1
+	}
+	Mem.O3, Mem.O4 = Pointers.Head.X, Pointers.Tail.X
+}
+
+type chained struct {
+	X    float64
+	Next *chained
+}
+
+type SelfPointer struct {
+	play.Archetype `archetype:"name=SelfPointer"`
+}
+
+func (*SelfPointer) UpdateSequential() {
+	last := chained{Mem.A1, nil}
+	first := chained{Mem.A0, &last}
+	sum := 0.0
+	for item := &first; item != nil; item = item.Next {
+		sum += item.X
+		item.X += 1
+	}
+	Mem.O0, Mem.O1, Mem.O2 = sum, first.X, last.X
+}

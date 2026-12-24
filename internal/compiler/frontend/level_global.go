@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/types"
 	"math"
+	"slices"
 	"sort"
 
 	"golang.org/x/tools/go/packages"
@@ -219,12 +220,18 @@ func containsLevelGlobalSpecial(t types.Type) bool {
 }
 
 func persistentLevelGlobalTypeNode(t types.Type, name, kind, storage string) (*LevelGlobalFieldDeclaration, error) {
+	return persistentLevelGlobalTypeWithin(t, name, kind, storage, nil)
+}
+
+// persistentLevelGlobalTypeWithin lays out t; enclosing lists the types that
+// lead to it. A pointer back to one of them would never end.
+func persistentLevelGlobalTypeWithin(t types.Type, name, kind, storage string, enclosing []types.Type) (*LevelGlobalFieldDeclaration, error) {
 	declaration := &LevelGlobalFieldDeclaration{GoName: name, Kind: kind, Storage: storage, Type: t}
 	if _, _, _, container := containerTypes(t); container {
 		return declaration, fmt.Errorf("persistent pointer target %s cannot contain catalog containers", t)
 	}
 	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
-		target, err := persistentLevelGlobalTypeNode(pointer.Elem(), name+".*", kind, storage)
+		target, err := persistentLevelGlobalTypeWithin(pointer.Elem(), name+".*", kind, storage, enclosing)
 		if err != nil {
 			return declaration, err
 		}
@@ -240,7 +247,7 @@ func persistentLevelGlobalTypeNode(t types.Type, name, kind, storage string) (*L
 	}
 	if array, ok := types.Unalias(t).Underlying().(*types.Array); ok {
 		for index := range int(array.Len()) {
-			child, err := persistentLevelGlobalTypeNode(array.Elem(), fmt.Sprintf("%s[%d]", name, index), kind, storage)
+			child, err := persistentLevelGlobalTypeWithin(array.Elem(), fmt.Sprintf("%s[%d]", name, index), kind, storage, enclosing)
 			if err != nil {
 				return declaration, err
 			}
@@ -254,9 +261,13 @@ func persistentLevelGlobalTypeNode(t types.Type, name, kind, storage string) (*L
 		return declaration, nil
 	}
 	if record, ok := types.Unalias(t).Underlying().(*types.Struct); ok {
+		if slices.ContainsFunc(enclosing, func(outer types.Type) bool { return types.Identical(outer, t) }) {
+			return declaration, fmt.Errorf("persistent pointer target %s contains a pointer to itself", t)
+		}
+		enclosing = append(slices.Clip(enclosing), t)
 		for index := 0; index < record.NumFields(); index++ {
 			field := record.Field(index)
-			child, err := persistentLevelGlobalTypeNode(field.Type(), name+"."+field.Name(), kind, storage)
+			child, err := persistentLevelGlobalTypeWithin(field.Type(), name+"."+field.Name(), kind, storage, enclosing)
 			if err != nil {
 				return declaration, err
 			}
