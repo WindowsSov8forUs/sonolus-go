@@ -86,19 +86,23 @@ func rewriteFunctionExpressionsChanged(function *ir.Function, fn func(ir.Expr) (
 				block.Instructions[i] = value
 			}
 		}
-		switch value := block.Terminator.(type) {
-		case ir.Branch:
-			value.Condition, _ = rewriteExprChanged(value.Condition, fn)
-			block.Terminator = value
-		case ir.Switch:
-			value.Value, _ = rewriteExprChanged(value.Value, fn)
-			block.Terminator = value
-		case ir.Return:
-			for i, slot := range value.Value.Slots {
-				value.Value.Slots[i], _ = rewriteExprChanged(slot, fn)
-			}
-			block.Terminator = value
+		rewriteTerminatorChanged(block, fn)
+	}
+}
+
+func rewriteTerminatorChanged(block *ir.Block, fn func(ir.Expr) (ir.Expr, bool)) {
+	switch value := block.Terminator.(type) {
+	case ir.Branch:
+		value.Condition, _ = rewriteExprChanged(value.Condition, fn)
+		block.Terminator = value
+	case ir.Switch:
+		value.Value, _ = rewriteExprChanged(value.Value, fn)
+		block.Terminator = value
+	case ir.Return:
+		for i, slot := range value.Value.Slots {
+			value.Value.Slots[i], _ = rewriteExprChanged(slot, fn)
 		}
+		block.Terminator = value
 	}
 }
 

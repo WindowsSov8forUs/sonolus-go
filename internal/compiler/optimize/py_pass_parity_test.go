@@ -412,7 +412,7 @@ func TestPinnedPythonStandardPipelineCheckpoints(t *testing.T) {
 		name  string
 		count int
 	}{
-		{"toSSA", 7}, {"firstSCCPCleanup", 11}, {"secondSCCP", 17}, {"fromSSA", 33}, {"allocate", 44},
+		{"toSSA", 7}, {"firstSCCPCleanup", 11}, {"secondSCCP", 17}, {"fromSSA", 34}, {"allocate", 45},
 	}
 	builders, _ := pipelineFixtureBuilders(t)
 	for _, caseName := range sortedKeys(builders) {
@@ -801,7 +801,7 @@ func TestPinnedPythonAllocationOverflowBoundary(t *testing.T) {
 			continue
 		}
 		function := builders[item.Name]()
-		err := runStandardPrefix(function, 44)
+		err := runStandardPrefix(function, 45)
 		if err == nil || !strings.Contains(err.Error(), "4096") {
 			t.Fatalf("%s Go allocation error = %v", item.Name, err)
 		}

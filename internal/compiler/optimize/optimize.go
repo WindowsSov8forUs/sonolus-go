@@ -151,7 +151,7 @@ func NewOptimizer(level Level) *Optimizer {
 			NormalizeBlocks{}, InlineVars{}, DeadCodeElimination{}, InlineVars{}, CoalesceFlow{},
 			SparseConditionalConstantPropagation{}, FlattenAssociativeOps{}, RemoveRedundantArguments{}, DeadCodeElimination{}, CoalesceFlow{},
 			RewriteToSwitch{}, InlineVars{Aggressive: true}, UnflattenAssociativeOps{}, LoopInvariantCodeMotion{}, CommonSubexpressionElimination{}, NormalizeBlocks{},
-			FlattenAssociativeOps{}, InlineVars{}, DeadCodeElimination{}, FlattenAssociativeOps{}, RemoveRedundantArguments{},
+			FlattenAssociativeOps{}, InlineVars{}, DeadCodeElimination{}, FlattenAssociativeOps{}, RemoveRedundantArguments{}, ForwardSingleReads{},
 			FromSSA{}, CoalesceFlow{}, AdvancedDeadCodeElimination{}, CopyCoalesce{}, AdvancedDeadCodeElimination{}, CoalesceFlow{}, InlineVars{}, AdvancedDeadCodeElimination{}, NormalizeSwitch{}, CombineExitBlocks{},
 			SpillLateZeros{}, Allocate{}, RenumberBlocks{},
 		}

@@ -35,7 +35,7 @@
     "Case": "loop_memory",
     "Checkpoint": "standard",
     "Path": "/pipelineCases/loop_memory/nodes",
-    "Go": "Block(JumpLoop(Execute(Set(#10000,#0,#0),Set(#10000,#1,#0),#1),Execute(Set(#10000,#2,Get(#2000,#0)),SetAdd(#10000,#0,Get(#10000,#2)),SetAdd(#10000,#1,#1),If(Less(Get(#10000,#1),#10),#1,#2)),Execute(Set(#2000,#1,Get(#10000,#0)),#3),#0))",
+    "Go": "Block(JumpLoop(Execute(Set(#10000,#0,#0),Set(#10000,#1,#0),#1),Execute(SetAdd(#10000,#0,Get(#2000,#0)),SetAdd(#10000,#1,#1),If(Less(Get(#10000,#1),#10),#1,#2)),Execute(Set(#2000,#1,Get(#10000,#0)),#3),#0))",
     "Python": "Block(JumpLoop(Execute(Set(#10000,#0,#0),Set(#10000,#2,#0),If(Less(#0,#10),#1,#2)),Execute(Set(#10000,#0,Add(Get(#10000,#0),Get(#2000,#0))),Set(#10000,#1,Add(Get(#10000,#2),#1)),Set(#10000,#2,Get(#10000,#1)),If(Less(Get(#10000,#1),#10),#1,#2)),Execute(Set(#2000,#1,Get(#10000,#0)),#3),#0))",
     "Reason": "Go and Py retain different loop temporaries and increment expressions; fixed inputs compare semantic memory and effects"
   },
@@ -554,58 +554,10 @@
   {
     "Case": "loop_memory",
     "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/0/place/offset",
+    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/length",
     "Go": "2",
-    "Python": "0",
-    "Reason": "Go and Py assign different physical slots to loop temporaries; the final node trees and fixed-input execution compare their uses and observable state"
-  },
-  {
-    "Case": "loop_memory",
-    "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/0/value/kind",
-    "Go": "\"load\"",
-    "Python": "\"call\"",
-    "Reason": "The normalized CFG leaf differs while the following checkpoints and fixed execution matrix verify identical observable semantics"
-  },
-  {
-    "Case": "loop_memory",
-    "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/1/place/offset",
-    "Go": "0",
-    "Python": "1",
-    "Reason": "Go and Py assign different physical slots to loop temporaries; the final node trees and fixed-input execution compare their uses and observable state"
-  },
-  {
-    "Case": "loop_memory",
-    "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/1/value/arguments/0/place/offset",
-    "Go": "0",
-    "Python": "2",
-    "Reason": "Go and Py assign different physical slots to loop temporaries; the final node trees and fixed-input execution compare their uses and observable state"
-  },
-  {
-    "Case": "loop_memory",
-    "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/1/value/arguments/1/kind",
-    "Go": "\"load\"",
-    "Python": "\"const\"",
-    "Reason": "The normalized CFG leaf differs while the following checkpoints and fixed execution matrix verify identical observable semantics"
-  },
-  {
-    "Case": "loop_memory",
-    "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/2/place/offset",
-    "Go": "1",
-    "Python": "2",
-    "Reason": "Go and Py assign different physical slots to loop temporaries; the final node trees and fixed-input execution compare their uses and observable state"
-  },
-  {
-    "Case": "loop_memory",
-    "Checkpoint": "allocate",
-    "Path": "/pipelineCases/loop_memory/structuredCheckpoints/allocate/blocks/1/instructions/2/value/kind",
-    "Go": "\"call\"",
-    "Python": "\"load\"",
-    "Reason": "The normalized CFG leaf differs while the following checkpoints and fixed execution matrix verify identical observable semantics"
+    "Python": "3",
+    "Reason": "Go retains a different set of explicit loop/copy temporaries at this checkpoint; final allocation and semantic execution verify equivalent observable state"
   },
   {
     "Case": "readonly_cse_loop",

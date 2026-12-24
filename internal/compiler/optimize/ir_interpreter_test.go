@@ -101,6 +101,10 @@ func executeTestIR(function *ir.Function, input float64) (irExecution, error) {
 				if !value.Pure {
 					result.effects = append(result.effects, value.Function)
 				}
+				if value.Function == resource.RuntimeFunctionSet {
+					result.memory["LevelMemory"][int(arguments[1])] = arguments[2]
+					return arguments[2], nil
+				}
 				return testRuntime(value.Function, arguments)
 			default:
 				return 0, fmt.Errorf("unsupported expression %T", expression)
@@ -282,6 +286,45 @@ func TestStandardPassesPreserveGeneratedCFGCorpus(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestStandardPassesKeepReadsBeforeWrites(t *testing.T) {
+	number := ir.Type{Name: "number", Slots: 1}
+	memory := func(index float64) ir.MemoryPlace {
+		return ir.MemoryPlace{Storage: "LevelMemory", Index: ir.Const{Value: index}, Read: true, Write: true}
+	}
+	set := func(result ir.Type, index float64, value ir.Expr) ir.Expr {
+		return ir.RuntimeCall{Function: resource.RuntimeFunctionSet, Args: []ir.Expr{ir.Const{Value: 2000}, ir.Const{Value: index}, value}, Result: result}
+	}
+	add := func(a, b ir.Expr) ir.Expr {
+		return ir.RuntimeCall{Function: resource.RuntimeFunctionAdd, Args: []ir.Expr{a, b}, Result: number, Pure: true}
+	}
+	read, other := ir.LocalPlace{ID: 0, Name: "read"}, ir.LocalPlace{ID: 1, Name: "other"}
+	array := func(index ir.Expr) ir.Place {
+		return ir.IndexedLocalPlace{ID: 2, Name: "array", Index: index, Length: 2, Stride: 1}
+	}
+	value, input := ir.Load{Place: read}, ir.Load{Place: memory(0)}
+	one, first := ir.Const{Value: 1}, ir.Store{Place: read, Value: input}
+	write := set(number, 0, one)
+	for name, test := range map[string]struct {
+		instructions []ir.Instruction
+		result       ir.Expr
+	}{
+		"store":              {[]ir.Instruction{first, ir.Store{Place: memory(0), Value: one}}, value},
+		"array store":        {[]ir.Instruction{ir.Store{Place: read, Value: ir.Load{Place: array(input)}}, ir.Store{Place: array(input), Value: one}}, value},
+		"call":               {[]ir.Instruction{first, ir.Eval{Value: set(ir.Type{}, 0, one)}}, value},
+		"stored call":        {[]ir.Instruction{first, ir.Store{Place: other, Value: write}}, add(ir.Load{Place: other}, value)},
+		"inside a store":     {[]ir.Instruction{first, ir.Store{Place: other, Value: add(write, value)}}, ir.Load{Place: other}},
+		"inside a call":      {[]ir.Instruction{first, ir.Eval{Value: set(ir.Type{}, 1, add(write, value))}}, ir.Const{}},
+		"inside an address":  {[]ir.Instruction{first, ir.Store{Place: ir.MemoryPlace{Storage: "LevelMemory", Index: value, Read: true, Write: true}, Value: write}}, ir.Const{}},
+		"inside a condition": {[]ir.Instruction{first}, add(write, value)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertStandardPassSemantics(t, &ir.Function{Name: name, Result: number, Locals: []ir.Type{number, number, {Name: "array", Slots: 2}}, Blocks: []*ir.Block{
+				{Instructions: test.instructions, Terminator: ir.Return{Value: ir.Value{Type: number, Slots: []ir.Expr{test.result}}}},
+			}}, 0)
+		})
 	}
 }
 
