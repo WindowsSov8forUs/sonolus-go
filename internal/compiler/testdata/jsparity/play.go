@@ -976,3 +976,48 @@ func (*SpreadCall) UpdateSequential() {
 	Mem.O2 = sum(pair(Mem.A0))
 	Mem.O3 = min(pair(Mem.A0))
 }
+
+type linkedField struct {
+	X    float64
+	Next *float64
+}
+
+type linkedOuter struct{ V linkedField }
+
+func (v *linkedField) inc() float64 { v.X += 1; return v.X }
+
+type PointerCompound struct {
+	play.Archetype `archetype:"name=PointerCompound"`
+}
+
+func (*PointerCompound) UpdateSequential() {
+	o := linkedField{Mem.A0, nil}
+	pt := func() *linkedField { return &o }
+	pt().X += 1
+	Mem.O0 = o.X
+	pt().X++
+	Mem.O1 = o.X
+	nested := linkedOuter{V: linkedField{Mem.A0, nil}}
+	outer := func() *linkedOuter { return &nested }
+	Mem.O2 = outer().V.inc()
+	Mem.O3 = nested.V.X
+}
+
+type MixedCompound struct {
+	play.Archetype `archetype:"name=MixedCompound"`
+}
+
+func (*MixedCompound) UpdateSequential() {
+	whole := mixedWhole{Part: plainPart{Mem.A0}}
+	pt := func() *mixedWhole { return &whole }
+	pt().Part.X++
+	Mem.O0 = whole.Part.X
+	i := int(Mem.A1) + 1
+	pt().List[i].X = 5
+	pt().List[i].X += whole.Part.X
+	Mem.O1 = whole.List[1].X
+	pt().List[0] = plainPart{11}
+	Mem.O2 = whole.List[0].X
+	pt().K += 7
+	Mem.O3 = whole.K
+}

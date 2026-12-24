@@ -2446,16 +2446,22 @@ func (l *lowerer) storeAggregatePointerPath(value lowerValue, path []aggregatePo
 		return
 	}
 	step := path[0]
-	if value.aggregate == nil {
-		l.errorAt(node, "dynamic aggregate pointer assignment path is invalid")
+	if step.isDynamic && value.aggregate == nil {
+		element, ok := l.aggregateElement(value, step.dynamic, node)
+		if !ok {
+			l.errorAt(node, "dynamic aggregate pointer assignment path is invalid")
+			return
+		}
+		l.storeAggregatePointerPath(element, path[1:], source, node, false)
 		return
 	}
 	if !step.isDynamic {
-		if step.index < 0 || step.index >= len(value.aggregate.fields) {
-			l.errorAt(node, "dynamic aggregate pointer assignment path is out of bounds")
+		child, ok := l.aggregateChild(value, step.index)
+		if !ok {
+			l.errorAt(node, "dynamic aggregate pointer assignment path is invalid")
 			return
 		}
-		l.storeAggregatePointerPath(value.aggregate.fields[step.index], path[1:], source, node, false)
+		l.storeAggregatePointerPath(child, path[1:], source, node, false)
 		return
 	}
 	if len(step.dynamic.slots) != 1 {
@@ -3143,6 +3149,10 @@ func (l *lowerer) lookup(obj types.Object) (lowerValue, bool) {
 func (l *lowerer) store(dst, src lowerValue, node ast.Node) {
 	if dst.pointerLoad != nil {
 		l.storePointerLoad(dst.pointerLoad, src, node)
+		return
+	}
+	if dst.aggregateLoad != nil {
+		l.storeAggregatePointerLoad(dst.aggregateLoad, src, node)
 		return
 	}
 	if len(dst.places) != len(src.slots) {
