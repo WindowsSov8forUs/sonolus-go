@@ -1268,3 +1268,25 @@ func (*ElementFields) UpdateSequential() {
 	p[i].Part.X += 2
 	Mem.O4 = parts[1].Part.X
 }
+
+type PointerResults struct {
+	play.Archetype `archetype:"name=PointerResults"`
+}
+
+func (*PointerResults) UpdateSequential() {
+	a, b := plainPart{Mem.A0}, plainPart{Mem.A1}
+	pick := func(first bool) (*plainPart, float64) {
+		if first {
+			return &a, 2
+		}
+		return &b, 5
+	}
+	p, x := pick(Mem.A0 > 0)
+	p.X += x
+	Mem.O0, Mem.O1 = a.X, b.X
+	add := func(part *plainPart, x float64) { part.X += x }
+	add(pick(Mem.A0 > 0))
+	Mem.O2 = a.X
+	add(pick(Mem.A0 < 0))
+	Mem.O3 = b.X
+}
