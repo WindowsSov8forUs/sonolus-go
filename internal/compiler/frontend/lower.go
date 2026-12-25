@@ -9313,6 +9313,7 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 		// Unlike a loop over an array, Go assigns these one after the other.
 		l.assignRangeValue(target, statement.Tok, args[i].value)
 	}
+	defer l.renewGotoTargets(yield.owner, statement.Body)()
 	result := l.alloc("range.yield", types.Typ[types.Bool])
 	continued, broken, merge := l.newBlock(), l.newBlock(), l.newBlock()
 	restoreLabel := l.pushLabel(yield.label, broken, continued)
@@ -11437,9 +11438,9 @@ func isMemoryPlace(place ir.Place) bool {
 // unrolledRange lowers the body once per element. Like sonolus.js, the index and
 // constant elements are constants in it.
 func (l *lowerer) unrolledRange(n *ast.RangeStmt, label string, collection lowerValue, length int) {
-	exit := l.newBlock()
+	exit, frame := l.newBlock(), l.frames[len(l.frames)-1]
 	element := &ast.IndexExpr{X: n.X, Index: n.X}
-	defer l.renewGotoTargets(n.Body)()
+	defer l.renewGotoTargets(frame, n.Body)()
 	for position := range length {
 		errs, next := len(l.errs), l.newBlock()
 		index := scalarValue(ir.Const{Value: float64(position)}, types.Typ[types.Int])
@@ -11450,7 +11451,7 @@ func (l *lowerer) unrolledRange(n *ast.RangeStmt, label string, collection lower
 		}
 		l.assignRangeValues(targets, n.Tok, values)
 		if position != 0 {
-			l.renewGotoTargets(n.Body)
+			l.renewGotoTargets(frame, n.Body)
 		}
 		l.breaks = append(l.breaks, exit)
 		l.continues = append(l.continues, next)
@@ -11469,8 +11470,7 @@ func (l *lowerer) unrolledRange(n *ast.RangeStmt, label string, collection lower
 }
 
 // renewGotoTargets gives the labels of a body lowered again blocks of their own.
-func (l *lowerer) renewGotoTargets(body *ast.BlockStmt) func() {
-	frame := l.frames[len(l.frames)-1]
+func (l *lowerer) renewGotoTargets(frame *lowerFrame, body *ast.BlockStmt) func() {
 	previous := maps.Clone(frame.gotoTargets)
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch node := node.(type) {

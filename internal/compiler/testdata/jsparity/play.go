@@ -2110,4 +2110,14 @@ func (*RangeFuncValues) UpdateSequential() {
 	for i, kept[i] = range pairs {
 	}
 	Mem.O2, Mem.O3 = kept[0]*100+kept[1]*10+kept[2], kept[3]
+	sum = 0
+	for _, value := range pairs {
+		if value == Mem.A1 {
+			goto next
+		}
+		sum += value
+	next:
+		sum *= 10
+	}
+	Mem.O4 = sum
 }
