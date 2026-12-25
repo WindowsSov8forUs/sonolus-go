@@ -2257,3 +2257,44 @@ func (g *GenericDivision) UpdateSequential() {
 	Mem.O3 = table[ratio[int]{3, 2}.whole()]
 	Mem.O4 = ratio[float64]{3, 2}.whole()
 }
+
+type backlog struct {
+	Size  float64
+	Items sonolus.VarArray[float64]
+}
+
+func grow(b backlog) backlog {
+	b.Size++
+	return b
+}
+
+type UnsetTargets struct {
+	play.Archetype `archetype:"name=UnsetTargets"`
+}
+
+// A container field or a function variable without a value can be copied.
+func (u *UnsetTargets) UpdateSequential() {
+	first := backlog{Size: Mem.A0}
+	second := grow(first)
+	Mem.O0 = second.Size
+	second.Items = sonolus.NewVarArray[float64](2)
+	second.Items.Append(Mem.A1)
+	first = second
+	Mem.O1 = first.Items.Get(0)
+	var picked backlog
+	chosen := &picked
+	if Mem.A0 > 2 {
+		chosen = &first
+	}
+	Mem.O2 = grow(*chosen).Size
+	var scale func(float64) float64
+	if Mem.A0 > 10 {
+		scale = func(x float64) float64 { return x * 2 }
+	}
+	kept := scale
+	Mem.O3 = 7
+	if Mem.A0 > 10 {
+		Mem.O3 = kept(Mem.A1)
+	}
+	Mem.O4 = 8
+}

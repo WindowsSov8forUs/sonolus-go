@@ -160,7 +160,8 @@ func (l *lowerer) storeCallableCell(destination, source *staticCallable, node as
 		l.jump(merge)
 	}
 	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
+	l.store(destination.tag, scalarValue(ir.Const{Value: -1}, types.Typ[types.Int]), node)
+	l.jump(merge)
 	l.setCurrent(merge)
 }
 
@@ -6681,7 +6682,8 @@ func (l *lowerer) mergeContainerValue(destination, source lowerValue, node ast.N
 		l.jump(merge)
 	}
 	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
+	l.store(variant.tag, scalarValue(ir.Const{Value: -1}, types.Typ[types.Int]), node)
+	l.jump(merge)
 	l.setCurrent(merge)
 	return destination
 }
