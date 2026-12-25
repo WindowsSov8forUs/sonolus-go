@@ -132,7 +132,7 @@ var jsParityCases = []struct {
 	{"EntityViewElement", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 5, 8: 5, 9: 3}},
 	{"EntityViewItems", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 2, 7: 1, 8: 3, 9: 5}},
 	{"EntityViewRange", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 9, 9: 9}},
-	{"RangeVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 9, 9: 1212434}},
+	{"RangeVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 9, 9: 1212434, 10: 36}},
 	{"RangeTargets", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 573, 7: 351, 8: 6, 9: 5, 10: 3}},
 	{"RangeFuncValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 33, 7: 3, 8: 357, 9: 0, 10: 3070}},
 }

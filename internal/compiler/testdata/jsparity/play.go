@@ -2055,6 +2055,12 @@ outer:
 		}
 	}
 	Mem.O3 = sum
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	for i, part := range [2]*plainPart{&Pointers.First, &Pointers.Second} {
+		value := part.X + float64(i)
+		kept[i] = &value
+	}
+	Mem.O4 = *kept[0]*10 + *kept[1]
 }
 
 type RangeTargets struct {

@@ -354,7 +354,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - `if/else`、三段式与条件 `for`、expression/type `switch`、`fallthrough`、`goto`、带标签或无标签的 `break`/`continue`、`return`。`goto` 直接 lower 为函数内 CFG 跳转；跨作用域、跳过变量声明等非法目标继续由 Go 类型检查器拒绝。
 - 单次注册的 `defer`，包括 runtime 分支中的 defer、参数立即求值、闭包引用捕获、命名返回值修改与 LIFO 执行。循环中的 defer 或与 `goto` 共存的 defer 可能重复注册，需要 Sonolus 不具备的 runtime defer stack，因此稳定拒绝。
 - `range` 整数、定长数组、定长数组指针、静态 variadic 参数和 catalog 容器。与 Go 一致，数组值在进入 value iteration 前复制快照；数组指针表达式只求值一次并从原 backing 实时读取；用 `=` 接收时先算好左边各个位置，再开始写入。只迭代 index 时允许 nil 数组指针，因为不会发生解引用。`len`/`cap` 同样接受定长数组指针并直接返回静态长度。
-- 不在关卡内存、实体等存储里的数组，即局部变量、literal、函数返回值、package 常量表、variadic 参数和指向局部数组的指针，`range` 时与 sonolus.js 一样按元素逐个展开循环体：下标和常量元素在每一份里都是编译期常量，每个元素也有自己的循环变量。展开没有长度上限，编译产物随元素个数变大；数组较长又不需要这些常量时，写成 `for i := range len(values)` 再按下标读取，就仍是一个运行时循环。存储里的数组、容器和整数的 `range` 一直是运行时循环。
+- 不在关卡内存、实体等存储里的数组，即局部变量、literal、函数返回值、package 常量表、variadic 参数和指向局部数组的指针，`range` 时与 sonolus.js 一样按元素逐个展开循环体：下标和常量元素在每一份里都是编译期常量，每个元素也有自己的循环变量。展开没有长度上限，编译产物随元素个数变大；`-O 0` 不复用各份循环体的临时存储，元素较多时可能超出临时内存上限而编译失败，`-O 1` 和 `-O 2` 会复用；数组较长又不需要这些常量时，写成 `for i := range len(values)` 再按下标读取，就仍是一个运行时循环。存储里的数组、容器和整数的 `range` 一直是运行时循环。
 - Go 1.25 range-over-func 的 0/1/2 value yield、`break`、`continue` 和外层 `return`；接收的变量可以比 yield 的值少。
 - `play.Touches.Values()` 与 `play.Touches.Items()` 提供当前 frame touch 集合的 value/index-value iterator；进入 iterator 时冻结 touch count，每个 Touch 从原 RuntimeTouch backing 读取。低层 `Count/Get` 保留为显式索引访问。
 - 时间 facade 与 Py 的模式语义一致：Play、Watch、Tutorial 都提供 `Now`、`Delta`、`Scaled`、`Previous` 与 `OffsetAdjusted`；Tutorial 的 `Scaled`、`OffsetAdjusted` 等于 `Now`，`Previous` 为 `Now-Delta`。Preview 只提供谱面 timing 转换，不伪造 runtime frame 时间。

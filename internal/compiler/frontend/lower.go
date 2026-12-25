@@ -11404,7 +11404,8 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 }
 
 // inMemory reports whether an array, or an array a pointer can refer to, is stored
-// outside the callback. sonolus.js reads such an array in a loop.
+// outside the callback, wherever its own elements point. sonolus.js reads such an
+// array in a loop.
 func inMemory(value lowerValue) bool {
 	if value.levelGlobal != nil || value.persistentPointer != nil {
 		return true
@@ -11416,9 +11417,6 @@ func inMemory(value lowerValue) bool {
 	}
 	if value.aggregatePointer != nil {
 		return slices.ContainsFunc(value.aggregatePointer.alternatives, inMemory)
-	}
-	if value.aggregate != nil {
-		return slices.ContainsFunc(value.aggregate.fields, inMemory)
 	}
 	if len(value.places) != 0 {
 		return isMemoryPlace(value.places[0])
