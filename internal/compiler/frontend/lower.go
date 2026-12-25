@@ -1188,6 +1188,8 @@ type variadicValue struct {
 	element   types.Type
 	elements  []lowerValue
 	callables []*staticCallable
+	// array holds the elements when the parameter is written or selects pointers.
+	array *lowerValue
 }
 
 type staticCallable struct {
@@ -1440,6 +1442,7 @@ type lowerer struct {
 	payloadBirth              int
 	regions                   []*loopRegion
 	targetUses                []targetUse
+	passTargets               []passTarget
 	targetAdds                []targetAdd
 	bindingChanges            []bindingChange
 	ownedLocals               map[int]int
@@ -1627,6 +1630,10 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 						frame.addressedValues[object] = true
 					}
 				}
+			}
+		case *ast.CallExpr:
+			if node.Ellipsis.IsValid() {
+				markMutable(node.Args[len(node.Args)-1])
 			}
 		case *ast.Ident:
 			if object, ok := frame.pkg.TypesInfo.Uses[node].(*types.Var); ok {
@@ -2271,6 +2278,9 @@ func (l *lowerer) newFullAggregateCell(name string, t types.Type, node ast.Node)
 }
 
 func (l *lowerer) storeAggregate(destination, source lowerValue, node ast.Node) {
+	if destination.aggregate == nil && source.aggregate != nil {
+		destination = l.attachLevelGlobalAggregate(destination, node)
+	}
 	if destination.aggregate == nil || source.aggregate == nil {
 		if destination.type_ != nil && source.type_ != nil && types.Identical(destination.type_, source.type_) && len(destination.slots) == len(source.slots) {
 			l.store(destination, source, node)
@@ -3350,6 +3360,42 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	l.bind(obj, local)
 }
 
+// bindVariadic binds a variadic parameter. "f(values...)" shares the elements of
+// values with the caller.
+func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, args []callArgument, node ast.Node) {
+	if len(args) == 1 && args[0].value.variadic != nil {
+		l.bind(object, args[0].value)
+		return
+	}
+	slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
+	element := l.resolveType(slice.Elem())
+	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args))}
+	for index, arg := range args {
+		variadic.elements[index], variadic.callables[index] = arg.value, arg.callable
+	}
+	l.bind(object, lowerValue{type_: parameterType, variadic: variadic})
+	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
+	if len(args) == 0 || isFunctionType(element) || isContainerType(element) || l.containsEntityView(element) || !descriptor && !l.frames[len(l.frames)-1].mutableValues[object] {
+		return
+	}
+	array := l.newDescriptorCell(object.Name(), types.NewArray(element, int64(len(args))), node)
+	if array.aggregate == nil {
+		array = markVariable(array)
+	}
+	for index, arg := range args {
+		part := lowerValue{type_: element}
+		if array.aggregate != nil {
+			part = array.aggregate.fields[index]
+		} else {
+			size := len(array.slots) / len(args)
+			part.slots, part.places = array.slots[index*size:(index+1)*size], array.places[index*size:(index+1)*size]
+		}
+		l.storeDescriptor(part, arg.value, node)
+		variadic.elements[index] = part
+	}
+	variadic.array = &array
+}
+
 func isFunctionType(t types.Type) bool {
 	if t == nil {
 		return false
@@ -3798,6 +3844,17 @@ func foldBinaryConstants(op token.Token, left, right float64, resultType types.T
 // statements of h(a).x in front of the property it reads, so a scalar taken out
 // of an operand that emitted statements is a constant behind them.
 func (l *lowerer) expr(expr ast.Expr) lowerValue {
+	value := l.base(expr)
+	if value.levelGlobal != nil && value.aggregate == nil && l.containsAggregateDescriptor(value.type_) {
+		// The slots of a pointer field hold a handle there, not a tag.
+		return l.attachLevelGlobalAggregate(value, expr)
+	}
+	return value
+}
+
+// base is expr for the operand of a selector or an index, of which only a part
+// is read.
+func (l *lowerer) base(expr ast.Expr) lowerValue {
 	expr = ast.Unparen(expr)
 	start := l.here()
 	value := l.ownHandles(l.operand(expr), expr)
@@ -4031,18 +4088,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 		}
 		if (n.Op == token.EQL || n.Op == token.NEQ) && isStaticPointer(a) && isStaticPointer(b) {
-			var equal ir.Expr
-			uses := len(l.targetUses)
-			if l.isAggregatePointerType(a.type_) || l.isAggregatePointerType(b.type_) {
-				equal = l.aggregatePointerEqual(a, b, n)
-			} else {
-				equal = l.pointerEqual(a, b, n)
-			}
-			if a.nilPointer || b.nilPointer {
-				for index := uses; index < len(l.targetUses); index++ {
-					l.targetUses[index].nilOnly = true
-				}
-			}
+			equal := l.targetEqual(a, b, n)
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
 			}
@@ -4080,11 +4126,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				}
 			}
 		}
-		if (n.Op == token.EQL || n.Op == token.NEQ) && len(a.slots) == len(b.slots) && len(a.slots) != 1 && types.Comparable(a.type_) && types.Comparable(b.type_) {
-			equal := ir.Expr(ir.Const{Value: 1})
-			for i := range a.slots {
-				slotEqual := l.pure(resource.RuntimeFunctionEqual, n, a.slots[i], b.slots[i])
-				equal = l.pure(resource.RuntimeFunctionAnd, n, equal, slotEqual)
+		if (n.Op == token.EQL || n.Op == token.NEQ) && (len(a.slots) == len(b.slots) && len(a.slots) != 1 || l.containsAggregateDescriptor(a.type_)) && types.Comparable(a.type_) && types.Comparable(b.type_) {
+			equal, ok := l.valueEqual(ir.Const{Value: 1}, a, b, n)
+			if !ok {
+				l.errorAt(n, "unsupported comparison of %s", l.resolveType(a.type_))
+				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
@@ -4174,7 +4220,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return l.lowerLevelGlobalValue(n, declaration, storage, ir.Const{Value: float64(declaration.Offset)}, read, write)
 			}
 			l.markEntityBaseUse(n.X)
-			base := l.expr(n.X)
+			base := l.base(n.X)
 			if base.persistentPointer != nil {
 				pointer, ok := types.Unalias(base.type_).(*types.Pointer)
 				if !ok {
@@ -4342,12 +4388,17 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		l.errorAt(n, "unsupported selector %s", n.Sel.Name)
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 	case *ast.IndexExpr:
-		base, index := l.expr(n.X), l.expr(n.Index)
+		base, index := l.base(n.X), l.expr(n.Index)
 		if base.type_ == nil || index.type_ == nil {
 			return lowerValue{}
 		}
+		if base.variadic != nil && base.variadic.array != nil {
+			base = *base.variadic.array
+		}
 		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
 			base = l.loadAggregatePointer(base, pointer, n)
+		} else if ok && base.persistentPointer != nil {
+			base = l.loadPersistentPointer(base, pointer, n)
 		}
 		if base.aggregate != nil && base.levelGlobal == nil {
 			arrayType := base.type_
@@ -4611,6 +4662,143 @@ func (l *lowerer) requireIntegerDivisor(node ast.Node, divisor ir.Expr, resultTy
 	return true
 }
 
+// valueEqual compares two values of one type and adds the result to equal, which can
+// be nil. It goes field by field: a pointer variable holds the number of its target
+// and a pointer in level memory an address, so equal pointers can hold two numbers.
+func (l *lowerer) valueEqual(equal ir.Expr, left, right lowerValue, node ast.Node) (ir.Expr, bool) {
+	and := func(condition ir.Expr) ir.Expr {
+		if equal == nil {
+			return condition
+		}
+		return l.pure(resource.RuntimeFunctionAnd, node, equal, condition)
+	}
+	t := types.Unalias(l.resolveType(left.type_))
+	switch {
+	case left.interface_ != nil && right.interface_ != nil:
+		condition, ok := l.interfaceEqual(left.interface_, right.interface_, node)
+		if !ok {
+			return nil, false
+		}
+		return and(condition), true
+	case left.interface_ != nil || right.interface_ != nil:
+		return nil, false
+	case isStaticPointer(left) && isStaticPointer(right):
+		return and(l.targetEqual(left, right, node)), true
+	case l.containsAggregateDescriptor(t):
+		count := 0
+		switch underlying := t.Underlying().(type) {
+		case *types.Struct:
+			count = underlying.NumFields()
+		case *types.Array:
+			count = int(underlying.Len())
+		}
+		for index := range count {
+			leftChild, leftOK := l.aggregateChild(left, index)
+			rightChild, rightOK := l.aggregateChild(right, index)
+			if !leftOK || !rightOK {
+				return nil, false
+			}
+			var ok bool
+			if equal, ok = l.valueEqual(equal, leftChild, rightChild, node); !ok {
+				return nil, false
+			}
+		}
+		return equal, true
+	}
+	if len(left.slots) != len(right.slots) {
+		return nil, false
+	}
+	for index := range left.slots {
+		equal = and(l.pure(resource.RuntimeFunctionEqual, node, left.slots[index], right.slots[index]))
+	}
+	return equal, true
+}
+
+// interfaceEqual compares two interfaces: both nil, or one type and equal values.
+func (l *lowerer) interfaceEqual(left, right *interfaceValue, node ast.Node) (ir.Expr, bool) {
+	is := func(variant *interfaceValue, index int) ir.Expr {
+		return l.pure(resource.RuntimeFunctionEqual, node, variant.tag.slots[0], ir.Const{Value: float64(index)})
+	}
+	result := l.pure(resource.RuntimeFunctionAnd, node, is(left, -1), is(right, -1))
+	rightTargets := right.targets(l, node)
+	for leftIndex, leftValue := range left.targets(l, node) {
+		for rightIndex, rightValue := range rightTargets {
+			if !types.Identical(l.resolveType(leftValue.type_), l.resolveType(rightValue.type_)) {
+				continue
+			}
+			if !types.Comparable(leftValue.type_) {
+				return nil, false
+			}
+			condition, ok := l.valueEqual(l.pure(resource.RuntimeFunctionAnd, node, is(left, leftIndex), is(right, rightIndex)), leftValue, rightValue, node)
+			if !ok {
+				return nil, false
+			}
+			result = l.pure(resource.RuntimeFunctionOr, node, result, condition)
+		}
+	}
+	return result, true
+}
+
+// targetEqual compares two pointers by what they point at.
+func (l *lowerer) targetEqual(left, right lowerValue, node ast.Node) ir.Expr {
+	uses := len(l.targetUses)
+	var equal ir.Expr
+	if l.isAggregatePointerType(left.type_) || l.isAggregatePointerType(right.type_) {
+		equal = l.aggregatePointerEqual(left, right, node)
+	} else {
+		equal = l.pointerEqual(left, right, node)
+	}
+	if left.nilPointer || right.nilPointer {
+		for index := uses; index < len(l.targetUses); index++ {
+			l.targetUses[index].nilOnly = true
+		}
+	}
+	return equal
+}
+
+// comparedAddress is the address in storage that a pointer holds, or -1 for a
+// target outside it: a pointer kept in storage never equals such a target.
+func (l *lowerer) comparedAddress(value lowerValue, storage string, node ast.Node) (ir.Expr, bool) {
+	var targets []lowerValue
+	var tag ir.Expr
+	switch {
+	case value.pointer != nil:
+		for _, places := range value.pointer.targets(l, node) {
+			targets = append(targets, lowerValue{type_: value.type_, places: places, nilPointer: len(places) == 0})
+		}
+		tag = value.pointer.tag.slots[0]
+	case value.aggregatePointer != nil:
+		targets, tag = value.aggregatePointer.targets(l, node), value.aggregatePointer.tag.slots[0]
+	default:
+		outside := false
+		switch {
+		case value.nilPointer || value.levelGlobal != nil:
+		case value.persistentPointer != nil && value.persistentPointer.storage != storage:
+			handle := value.persistentPointer.handle.slots[0]
+			return l.pure(resource.RuntimeFunctionIf, node, l.pure(resource.RuntimeFunctionEqual, node, handle, ir.Const{}), ir.Const{}, ir.Const{Value: -1}), true
+		case value.persistentPointer != nil:
+		case len(value.places) == 0:
+			outside = true
+		default:
+			place, memory := value.places[0].(ir.MemoryPlace)
+			outside = !memory || place.Storage != storage
+		}
+		if outside {
+			return ir.Const{Value: -1}, true
+		}
+		return l.persistentPointerAddress(value, storage, node)
+	}
+	addresses := make([]ir.Expr, len(targets))
+	for index, target := range targets {
+		address, ok := l.comparedAddress(target, storage, node)
+		if !ok {
+			return nil, false
+		}
+		addresses[index] = address
+	}
+	return l.selectPersistentPointerAddress(tag, addresses, storage, node)
+}
+
 func (l *lowerer) pointerEqual(left, right lowerValue, node ast.Node) ir.Expr {
 	if left.persistentPointer != nil || right.persistentPointer != nil {
 		storage := ""
@@ -4619,8 +4807,8 @@ func (l *lowerer) pointerEqual(left, right lowerValue, node ast.Node) ir.Expr {
 		} else {
 			storage = right.persistentPointer.storage
 		}
-		leftAddress, leftOK := l.persistentPointerAddress(left, storage, node)
-		rightAddress, rightOK := l.persistentPointerAddress(right, storage, node)
+		leftAddress, leftOK := l.comparedAddress(left, storage, node)
+		rightAddress, rightOK := l.comparedAddress(right, storage, node)
 		if !leftOK || !rightOK {
 			return ir.Const{}
 		}
@@ -4675,8 +4863,8 @@ func (l *lowerer) aggregatePointerEqual(left, right lowerValue, node ast.Node) i
 				} else {
 					storage = rightTarget.persistentPointer.storage
 				}
-				leftAddress, leftOK := l.persistentPointerAddress(leftTarget, storage, node)
-				rightAddress, rightOK := l.persistentPointerAddress(rightTarget, storage, node)
+				leftAddress, leftOK := l.comparedAddress(leftTarget, storage, node)
+				rightAddress, rightOK := l.comparedAddress(rightTarget, storage, node)
 				if !leftOK || !rightOK {
 					continue
 				}
@@ -5304,6 +5492,10 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 				l.errorAt(argument, "ellipsis expansion requires a variadic helper parameter")
 				continue
 			}
+			if value.variadic.array != nil {
+				args = append(args, callArgument{value: value})
+				continue
+			}
 			for index, element := range value.variadic.elements {
 				if isFunctionType(value.variadic.element) {
 					args = append(args, callArgument{callable: value.variadic.callables[index]})
@@ -5911,6 +6103,9 @@ func (l *lowerer) materializeAs(name string, value lowerValue, node ast.Node, va
 	if isContainerValue(value) || value.stream != nil || value.aggregate != nil || len(value.slots) == 0 {
 		return value
 	}
+	if value.entity != nil && len(value.slots) == 1 {
+		return l.allocEntityView(name, value, node)
+	}
 	if _, ok := types.Unalias(value.type_).(*types.Pointer); ok {
 		return value
 	}
@@ -6481,6 +6676,9 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 	var result lowerValue
 	if resultType != nil && l.runtimeTypeOf(resultType).Slots != 0 {
 		result = l.allocZeroed("container.variant.result", resultType, call)
+		if binding, ok := l.entityBinding(resultType); ok && isPointerType(resultType) {
+			result.entity = &entityReferenceValue{binding: binding}
+		}
 	}
 	merge, invalid := l.newBlock(), l.newBlock()
 	blocks := make([]*ir.Block, len(variant.alternatives))
@@ -6504,6 +6702,13 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 	return result
 }
 
+// elementHasDescriptor reports whether a container key or element of type t has
+// a pointer, interface, or container. Container slots cannot hold these. Views
+// from EntityRef.Get are entity indexes, so they are fine.
+func (l *lowerer) elementHasDescriptor(t types.Type) bool {
+	return t != nil && l.containsAggregateDescriptor(types.NewArray(t, 1))
+}
+
 func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerValue) lowerValue {
 	if strings.HasSuffix(operation, ".new") {
 		if len(args) != 1 || len(args[0].slots) != 1 {
@@ -6521,6 +6726,11 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		if !ok {
 			l.errorAt(n, "invalid container result type %s", resultType)
 			return lowerValue{}
+		}
+		for _, held := range []types.Type{key, element} {
+			if l.elementHasDescriptor(held) {
+				l.errorAt(n, "container element type %s has a pointer, interface, or container; store values, an array index, or an EntityRef instead", held)
+			}
 		}
 		keySize := 0
 		if key != nil {
@@ -6555,6 +6765,10 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		return lowerValue{}
 	}
 	receiver, c := args[0], args[0].container
+	if l.elementHasDescriptor(c.key) || l.elementHasDescriptor(c.element) {
+		// The constructor has reported it.
+		return l.zeroRuntimeValue(l.pkg.TypesInfo.TypeOf(n))
+	}
 	size := receiver.slots[0]
 	scalar := func(expr ir.Expr, t types.Type) lowerValue { return lowerValue{type_: t, slots: []ir.Expr{expr}} }
 	indexInRange := func(index ir.Expr, allowEnd bool) ir.Expr {
@@ -6612,8 +6826,9 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	case "varArray.pop":
 		l.guard(n, l.pure(resource.RuntimeFunctionGreater, n, size, ir.Const{}))
 		newSize := l.pure(resource.RuntimeFunctionSubtract, n, size, ir.Const{Value: 1})
+		result := l.materialize("container.popped", indexValue(newSize, 0, c.stride, c.element), n)
 		l.store(lowerValue{type_: types.Typ[types.Int], slots: []ir.Expr{size}, places: receiver.places[:1]}, scalar(newSize, types.Typ[types.Int]), n)
-		return indexValue(newSize, 0, c.stride, c.element)
+		return result
 	case "varArray.removeAt":
 		if len(args) == 2 {
 			l.guard(n, indexInRange(args[1].slots[0], false))
@@ -9188,17 +9403,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 			if sig.Variadic() && fieldIndex == len(literal.Type.Params.List)-1 {
 				obj, _ := l.pkg.TypesInfo.Defs[name].(*types.Var)
 				parameterType := l.resolveType(obj.Type())
-				slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
-				elements := make([]lowerValue, len(args)-arg)
-				callables := make([]*staticCallable, len(elements))
-				for i := range elements {
-					if args[arg+i].callable != nil {
-						callables[i] = args[arg+i].callable
-					} else {
-						elements[i] = args[arg+i].value
-					}
-				}
-				l.bind(obj, lowerValue{type_: parameterType, variadic: &variadicValue{element: slice.Elem(), elements: elements, callables: callables}})
+				l.bindVariadic(obj, parameterType, args[arg:], call)
 				arg = len(args)
 				parameterIndex++
 				continue
@@ -9595,17 +9800,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		parameter := sourceSig.Params().At(i)
 		if sourceSig.Variadic() && i == sourceSig.Params().Len()-1 {
 			parameterType := l.resolveType(parameter.Type())
-			slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
-			elements := make([]lowerValue, len(args)-arg)
-			callables := make([]*staticCallable, len(elements))
-			for j := range elements {
-				if args[arg+j].callable != nil {
-					callables[j] = args[arg+j].callable
-				} else {
-					elements[j] = args[arg+j].value
-				}
-			}
-			l.bind(parameter, lowerValue{type_: parameterType, variadic: &variadicValue{element: slice.Elem(), elements: elements, callables: callables}})
+			l.bindVariadic(parameter, parameterType, args[arg:], n)
 			arg = len(args)
 			continue
 		}
@@ -10098,33 +10293,21 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 			cases[index] = ir.SwitchCase{Value: float64(index), Target: blocks[index].ID}
 		}
 		_ = l.builder.Switch(variant.tag.slots[0], cases, invalid)
-		for index, alternative := range variant.alternatives {
-			l.setCurrent(blocks[index])
-			var selected, fallback *ast.CaseClause
+		run := func(value lowerValue, matches func(ast.Expr) bool) {
+			var selected *ast.CaseClause
 			for _, item := range statement.Body.List {
 				clause := item.(*ast.CaseClause)
-				if len(clause.List) == 0 {
-					fallback = clause
-					continue
-				}
-				for _, expression := range clause.List {
-					target := l.resolveType(l.pkg.TypesInfo.TypeOf(expression))
-					if target != nil && (types.AssignableTo(alternative.type_, target) || types.Identical(alternative.type_, target)) {
-						selected = clause
-						break
-					}
-				}
-				if selected != nil {
+				if slices.ContainsFunc(clause.List, matches) {
+					selected = clause
 					break
 				}
-			}
-			if selected == nil {
-				selected = fallback
+				if len(clause.List) == 0 {
+					selected = clause
+				}
 			}
 			if selected != nil {
-				frame := l.frames[len(l.frames)-1]
 				if implicit := l.pkg.TypesInfo.Implicits[selected]; implicit != nil {
-					frame.vars[implicit] = alternative
+					l.bindCase(implicit, value, assertion.X, selected)
 				}
 				l.breaks = append(l.breaks, exit)
 				l.dynamic(func() { l.stmts(selected.Body) })
@@ -10132,29 +10315,15 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 			}
 			l.jump(exit)
 		}
-		l.setCurrent(invalid)
-		if variant.persistent {
-			var fallback *ast.CaseClause
-			for _, item := range statement.Body.List {
-				clause := item.(*ast.CaseClause)
-				if len(clause.List) == 0 {
-					fallback = clause
-					break
-				}
-			}
-			if fallback != nil {
-				frame := l.frames[len(l.frames)-1]
-				if implicit := l.pkg.TypesInfo.Implicits[fallback]; implicit != nil {
-					frame.vars[implicit] = value
-				}
-				l.breaks = append(l.breaks, exit)
-				l.dynamic(func() { l.stmts(fallback.Body) })
-				l.breaks = l.breaks[:len(l.breaks)-1]
-			}
-			l.jump(exit)
-		} else {
-			_ = l.builder.MarkUnreachable()
+		for index, alternative := range variant.alternatives {
+			l.setCurrent(blocks[index])
+			run(alternative, func(expression ast.Expr) bool {
+				target := l.resolveType(l.pkg.TypesInfo.TypeOf(expression))
+				return target != nil && (types.AssignableTo(alternative.type_, target) || types.Identical(alternative.type_, target))
+			})
 		}
+		l.setCurrent(invalid)
+		run(value, func(expression ast.Expr) bool { return l.pkg.TypesInfo.Types[expression].IsNil() })
 		l.setCurrent(exit)
 		return
 	}
@@ -10182,9 +10351,8 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 	if selected == nil {
 		return
 	}
-	frame := l.frames[len(l.frames)-1]
 	if implicit := l.pkg.TypesInfo.Implicits[selected]; implicit != nil {
-		frame.vars[implicit] = value
+		l.bindCase(implicit, value, assertion.X, selected)
 	}
 	exit := l.newBlock()
 	restoreLabel := l.pushLabel(label, exit, nil)
@@ -10194,6 +10362,38 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 	l.breaks = l.breaks[:len(l.breaks)-1]
 	l.jump(exit)
 	l.setCurrent(exit)
+}
+
+// bindCase binds the variable of a type switch clause. It is a copy: neither
+// assigning the interface nor the variable changes the other.
+func (l *lowerer) bindCase(object types.Object, value lowerValue, source ast.Expr, node ast.Node) {
+	frame, name := l.frames[len(l.frames)-1], object.Name()
+	call, own := ast.Unparen(source).(*ast.CallExpr)
+	own = own && !l.pkg.TypesInfo.Types[call.Fun].IsType()
+	constant := len(value.slots) != 0 && !slices.ContainsFunc(value.slots, func(slot ir.Expr) bool { _, ok := slot.(ir.Const); return !ok })
+	if (own || constant) && !frame.mutableValues[object] {
+		frame.vars[object] = value
+		return
+	}
+	switch {
+	case value.interface_ != nil:
+		value = l.materializeVar(name, value, node)
+	case value.entity != nil:
+		value = l.allocEntityView(name, value, node)
+	case isAggregatePointerValue(value):
+		value = l.copyAggregatePointerValue(name, value, node)
+	case isContainerValue(value):
+		value = l.copyContainerValue(name, value, node)
+	case isStaticPointer(value):
+		value = l.copyPointerVariable(object, name, value, node)
+	case value.aggregate != nil:
+		value = l.copyAggregateVar(name, value, node)
+	case len(value.slots) != 0:
+		local := l.allocVar(name, value.type_)
+		l.store(local, value, node)
+		value = local
+	}
+	frame.vars[object] = value
 }
 
 func staticSwitchClause(pkg *packages.Package, n *ast.SwitchStmt) (*ast.CaseClause, bool) {
@@ -10338,6 +10538,9 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 	var tag lowerValue
 	if n.Tag != nil {
 		tag = l.materialize("switch.tag", l.expr(n.Tag), n.Tag)
+		if tag.aggregate != nil {
+			tag = l.copyAggregate("switch.tag", tag, n.Tag)
+		}
 	}
 	for i, raw := range n.Body.List {
 		clause := raw.(*ast.CaseClause)
@@ -10351,7 +10554,12 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 					l.errorAt(expression, "switch comparison requires scalar values")
 					continue
 				}
-				condition = lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{ir.RuntimeCall{Function: resource.RuntimeFunctionEqual, Args: []ir.Expr{tag.slots[0], condition.slots[0]}, Result: irTypeOf(types.Typ[types.Bool]), Pure: true, Pos: sourcePos(l.pkg, expression.Pos())}}}
+				equal, ok := l.valueEqual(nil, tag, condition, expression)
+				if !ok {
+					l.errorAt(expression, "unsupported comparison of %s", l.resolveType(tag.type_))
+					continue
+				}
+				condition = lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{equal}}
 			}
 			if !l.scalarCondition(expression, condition) {
 				continue
@@ -10599,6 +10807,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				values[i] = l.materialize("assignment.rhs", values[i], rhs)
 				if n.Tok == token.ASSIGN && i > 0 {
 					values[i] = l.detachTargets("assignment.rhs", values[i], n.Lhs[:i], destinations[:i], rhs)
+					if values[i].aggregate != nil && !isPointerType(values[i].type_) {
+						values[i] = l.copyAggregate("assignment.rhs", values[i], rhs)
+					}
 				}
 			}
 		}
@@ -10612,6 +10823,11 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 	if len(values) != len(n.Lhs) {
 		l.errorAt(n, "multiple assignment requires one value per target or one statically typed multi-value result")
 		return
+	}
+	if n.Tok == token.ASSIGN {
+		for i := 1; i < len(n.Lhs); i++ {
+			destinations[i] = l.detachDestination(destinations[i], n.Lhs[:i], destinations[:i], n.Lhs[i])
+		}
 	}
 	for i, object := range newObjects {
 		if object == nil {
@@ -10745,7 +10961,11 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			l.storeAggregatePointerLoad(destinations[i].aggregateLoad, values[i], lhs)
 			continue
 		}
-		if destinations[i].aggregate != nil && values[i].aggregate != nil {
+		if destinations[i].levelGlobal != nil && values[i].levelGlobal != nil {
+			l.store(destinations[i], values[i], lhs)
+			continue
+		}
+		if (destinations[i].aggregate != nil || destinations[i].levelGlobal != nil) && values[i].aggregate != nil {
 			l.storeAggregate(destinations[i], values[i], lhs)
 			continue
 		}
@@ -10997,6 +11217,7 @@ func (l *lowerer) forLoop(n *ast.ForStmt, label string) {
 	l.dynamic(func() { l.stmts(n.Body.List) })
 	l.jump(post)
 	l.setCurrent(post)
+	l.declarePass()
 	if n.Post != nil {
 		l.dynamic(func() { l.stmt(n.Post) })
 	}
@@ -11066,6 +11287,12 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		l.integerRangeStmt(n, collection, label)
 		return
 	}
+	// The loop sees what its body writes to an array it ranges over by pointer and
+	// to a variadic parameter, which is a slice.
+	live := pointerArray != nil
+	if collection.variadic != nil && collection.variadic.array != nil {
+		collection, live = *collection.variadic.array, true
+	}
 	array, ok := types.Unalias(collection.type_).Underlying().(*types.Array)
 	if pointerArray != nil {
 		array, ok = pointerArray, true
@@ -11080,9 +11307,9 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	if ok {
 		if collection.callableArray != nil && !blankExpr(n.Value) {
 			collection = l.copyCallableArray("range.callable", collection, n.X)
-		} else if collection.aggregate != nil && pointerArray == nil && !blankExpr(n.Value) {
+		} else if collection.aggregate != nil && !live && !blankExpr(n.Value) {
 			collection = l.copyAggregate("range.aggregate", collection, n.X)
-		} else if pointerArray == nil && !blankExpr(n.Value) {
+		} else if !live && !blankExpr(n.Value) {
 			snapshot := l.alloc("range.array", collection.type_)
 			l.store(snapshot, collection, n.X)
 			collection = snapshot
@@ -11251,7 +11478,7 @@ func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerV
 		destination := l.operand(target)
 		if destination.aggregateLoad != nil {
 			l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
-		} else if destination.aggregate != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
+		} else if destination.aggregate != nil || destination.interface_ != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
 			l.storeDescriptor(destination, value, target)
 		} else {
 			l.store(destination, value, target)
@@ -11274,6 +11501,14 @@ func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerV
 	}
 	if value.callable != nil {
 		l.bindCallable(object, value.callable)
+		return
+	}
+	if value.interface_ != nil {
+		l.bind(object, l.materializeVar(identifier.Name+".interface", value, identifier))
+		return
+	}
+	if isAggregatePointerValue(value) {
+		l.bind(object, l.copyAggregatePointerValue(identifier.Name, value, identifier))
 		return
 	}
 	if value.aggregate != nil {
@@ -11387,6 +11622,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	} else {
 		_ = builder.Return(ir.Value{Type: resultType})
 	}
+	l.checkPassTargets()
 	sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 	if len(l.errs) > 0 {
 		return nil, l.usesPackageInitialization, l.errs

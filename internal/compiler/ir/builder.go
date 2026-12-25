@@ -11,8 +11,12 @@ type Builder struct {
 	function  *Function
 	current   *Block
 	nextBlock int
+	declared  []Declaration
 	errs      []error
 }
+
+// Declaration is a position from which a local is a new variable.
+type Declaration struct{ Local, Block, At int }
 
 func NewBuilder(name string, result Type) *Builder {
 	return &Builder{function: &Function{Name: name, Result: result}}
@@ -51,6 +55,7 @@ func (b *Builder) NewLocal(name string, typ Type) Value {
 	}
 	id := len(b.function.Locals)
 	b.function.Locals = append(b.function.Locals, typ)
+	b.Declare(id)
 	slots := make([]Expr, typ.Slots)
 	for offset := range slots {
 		slots[offset] = Load{Place: LocalPlace{ID: id, Name: name, Offset: offset}}
@@ -71,6 +76,7 @@ func (b *Builder) ReuseLocal(id int, name string, typ Type) Value {
 		b.fail("reused local %q has type %#v; expected %#v", name, b.function.Locals[id], typ)
 		return Value{Type: typ}
 	}
+	b.Declare(id)
 	slots := make([]Expr, typ.Slots)
 	for offset := range slots {
 		slots[offset] = Load{Place: LocalPlace{ID: id, Name: name, Offset: offset}}
@@ -219,6 +225,16 @@ func (b *Builder) Position() (block, at int) {
 	return b.current.ID, len(b.current.Instructions)
 }
 
+// Declare makes a local a new variable from the current position on. A loop
+// declares the variables of its body anew in every pass.
+func (b *Builder) Declare(id int) {
+	block, at := b.Position()
+	b.declared = append(b.declared, Declaration{Local: id, Block: block, At: at})
+}
+
+// Declarations returns the positions at which locals become new variables.
+func (b *Builder) Declarations() []Declaration { return b.declared }
+
 // Checkpoint is a position the builder can return to.
 type Checkpoint struct {
 	block        *Block
@@ -226,6 +242,7 @@ type Checkpoint struct {
 	terminator   Terminator
 	open         []*Block
 	blocks, errs int
+	declared     int
 }
 
 // Checkpoint records the current position. open lists the other blocks that are
@@ -233,7 +250,7 @@ type Checkpoint struct {
 func (b *Builder) Checkpoint(open []*Block) Checkpoint {
 	return Checkpoint{
 		block: b.current, instructions: len(b.current.Instructions), terminator: b.current.Terminator,
-		open: open, blocks: len(b.function.Blocks), errs: len(b.errs),
+		open: open, blocks: len(b.function.Blocks), errs: len(b.errs), declared: len(b.declared),
 	}
 }
 
@@ -248,6 +265,7 @@ func (b *Builder) Rewind(point Checkpoint) {
 	b.function.Blocks = b.function.Blocks[:point.blocks:point.blocks]
 	b.nextBlock = point.blocks
 	b.errs = b.errs[:point.errs]
+	b.declared = b.declared[:point.declared]
 }
 
 // TruncateLocals drops the locals from id on, which must be unused.

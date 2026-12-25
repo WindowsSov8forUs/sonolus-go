@@ -29,6 +29,11 @@ type pointerMemory struct {
 	Tail    linkedField  // slots 17, 18
 	Link    *linkedField // slot 19
 	Counter counter      // slots 20, 21
+
+	Parts  [2]*plainPart // slots 22, 23
+	Owner  ownership     // slots 24, 25
+	Owners [2]ownership  // slots 26..29
+	Rings  [2]ring       // slots 30..33
 }
 
 var Pointers = pointerMemory{}

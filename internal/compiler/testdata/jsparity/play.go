@@ -1495,3 +1495,429 @@ func (*SelfPointer) UpdateSequential() {
 	}
 	Mem.O0, Mem.O1, Mem.O2 = sum, first.X, last.X
 }
+
+type gauge interface{ read() float64 }
+
+type reading struct{ X, Y float64 }
+
+func (v reading) read() float64 { return v.X + v.Y }
+
+func raised(v reading) float64 { v.X += 1; return v.X }
+
+type LoopStorage struct {
+	play.Archetype `archetype:"name=LoopStorage"`
+}
+
+func (*LoopStorage) UpdateSequential() {
+	var value gauge
+	sum := 0.0
+	for i := range 4 {
+		sum += raised(reading{float64(i), 0})
+		if i == 1 {
+			value = reading{Mem.A0, Mem.A1}
+		}
+	}
+	Mem.O0, Mem.O1 = value.read(), sum
+}
+
+type ownership struct {
+	Part  *plainPart
+	Count float64
+}
+
+type LevelWholeValues struct {
+	play.Archetype `archetype:"name=LevelWholeValues"`
+}
+
+func (*LevelWholeValues) UpdateSequential() {
+	Pointers.First.X, Pointers.Second.X = Mem.A0, Mem.A1
+	owner := ownership{&Pointers.First, 1}
+	Pointers.Owner = owner
+	Pointers.Owner.Part.X += 1
+	Pointers.Owners[0] = ownership{&Pointers.Second, 2}
+	Pointers.Owners[1] = Pointers.Owner
+	copied := Pointers.Owners[0]
+	copied.Part.X += 2
+	copied.Count = 9
+	Pointers.Owners[0].Count = 3
+	Pointers.Parts = [2]*plainPart{&Pointers.First, &Pointers.Second}
+	for index, part := range Pointers.Parts {
+		part.X += float64(index + 1)
+		Pointers.Parts[1] = nil
+	}
+	Mem.O0, Mem.O1 = Pointers.First.X, Pointers.Second.X
+	Mem.O2 = Pointers.Owners[0].Count*10 + Pointers.Owners[1].Count
+	Mem.O3 = copied.Count
+}
+
+type shownPart struct {
+	Value gauge
+	Count float64
+}
+
+func truths(values ...bool) float64 {
+	total := 0.0
+	for _, value := range values {
+		total *= 2
+		if value {
+			total += 1
+		}
+	}
+	return total
+}
+
+type PointerComparisons struct {
+	play.Archetype `archetype:"name=PointerComparisons"`
+}
+
+func (*PointerComparisons) UpdateSequential() {
+	Pointers.Owner = ownership{&Pointers.First, 1}
+	copied := Pointers.Owner
+	Mem.O0 = truths(copied == Pointers.Owner, copied == ownership{&Pointers.First, 1}, copied == ownership{&Pointers.Second, 1})
+	Pointers.Owner.Part = &Pointers.Second
+	Mem.O0 = Mem.O0*8 + truths(copied == Pointers.Owner, copied != Pointers.Owner, ownership{nil, 1} == Pointers.Owner)
+	first, second := plainPart{Mem.A0}, plainPart{Mem.A0}
+	left, right := ownership{&second, 1}, ownership{&first, 1}
+	parts := [2]*plainPart{&second, nil}
+	Mem.O1 = truths(left == right, parts == [2]*plainPart{&first, nil}, left == copied)
+	left.Part, parts[0] = &first, &first
+	Mem.O1 = Mem.O1*8 + truths(left == right, parts == [2]*plainPart{&first, nil}, left != right)
+	var value, other gauge = reading{Mem.A0, 1}, reading{Mem.A1, 1}
+	Mem.O2 = truths(value == other, shownPart{value, 1} == shownPart{other, 1})
+	other = reading{Mem.A0, 1}
+	Mem.O2 = Mem.O2*4 + truths(value == other, shownPart{value, 1} == shownPart{other, 1})
+	Pointers.Counter = &Pointers.Head
+	link := Pointers.Counter
+	Mem.O3 = truths(link == Pointers.Counter)
+	Pointers.Counter = &Pointers.Tail
+	Mem.O3 = Mem.O3*2 + truths(link == Pointers.Counter)
+	single := [1]*plainPart{&second}
+	single[0] = &first
+	Mem.O4 = truths(single == [1]*plainPart{&first}) * 10
+	switch single {
+	case [1]*plainPart{&second}:
+		Mem.O4 += 1
+	case [1]*plainPart{&first}:
+		Mem.O4 += 2
+	}
+}
+
+type AssignmentOrder struct {
+	play.Archetype `archetype:"name=AssignmentOrder"`
+}
+
+func (*AssignmentOrder) UpdateSequential() {
+	first, second := plainPart{Mem.A0}, plainPart{Mem.A1}
+	part := &first
+	part, part.X = &second, 7
+	Mem.O0, Mem.O1 = first.X, second.X
+	owner := ownership{&first, 1}
+	owner, owner.Part.X = ownership{part, 2}, 8
+	owner, part = ownership{&first, 3}, owner.Part
+	part.X += 1
+	left, right := ownership{&first, 1}, ownership{&second, 2}
+	left, right = right, left
+	left.Part.X += 10
+	Mem.O2, Mem.O3 = first.X, second.X
+	owners := &Pointers.Owners
+	owners[0], owners[1] = ownership{&Pointers.First, 1}, ownership{&Pointers.Second, 2}
+	owners[0], owners[1] = owners[1], owners[0]
+	Mem.O4 = owners[0].Count*100 + left.Count*10 + right.Count
+}
+
+type TypeSwitchNil struct {
+	play.Archetype `archetype:"name=TypeSwitchNil"`
+}
+
+func (*TypeSwitchNil) UpdateSequential() {
+	first := linkedField{Mem.A0, nil}
+	Mem.O0 = 0
+	var value counter
+	for i := range 3 {
+		if i == 1 {
+			value = &first
+		}
+		switch link := value.(type) {
+		case *linkedField:
+			Mem.O1 = link.inc()
+			value = nil
+		case nil:
+			Mem.O0 += 1
+		}
+	}
+	Pointers.Counter = nil
+	switch Pointers.Counter.(type) {
+	case nil:
+		Mem.O2 = 1
+	default:
+		Mem.O2 = 2
+	}
+	switch value.(type) {
+	case *linkedField:
+		Mem.O3 = 1
+	default:
+		Mem.O3 = 2
+	}
+	switch value.(type) {
+	case *linkedField:
+		Mem.O4 = 0
+	}
+	Mem.O4 = 1
+}
+
+type TypeSwitchCopies struct {
+	play.Archetype `archetype:"name=TypeSwitchCopies"`
+}
+
+func (*TypeSwitchCopies) UpdateSequential() {
+	first, second := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	var value counter = &first
+	switch link := value.(type) {
+	case *linkedField:
+		value = &second
+		link.X += 1
+		link = &second
+		link.X += 1
+	}
+	Mem.O0, Mem.O1 = first.X, second.X
+	var shown gauge = reading{Mem.A0, 0}
+	switch current := shown.(type) {
+	case reading:
+		shown = reading{Mem.A1, 0}
+		Mem.O2 = current.X
+		current.X = 9
+	}
+	Mem.O3 = shown.read()
+	plain := reading{Mem.A0, 0}
+	switch current := any(plain).(type) {
+	case reading:
+		plain.X = 9
+		Mem.O4 = current.X
+	}
+}
+
+type RangePointers struct {
+	play.Archetype `archetype:"name=RangePointers"`
+}
+
+func (*RangePointers) UpdateSequential() {
+	first, second := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	links := [2]*linkedField{&first, &second}
+	for index, link := range links {
+		links[1] = &first
+		link.X += float64(index + 1)
+	}
+	var last *linkedField
+	for _, last = range links {
+		last.X += 1
+	}
+	last.X += 2
+	Mem.O0, Mem.O1 = first.X, second.X
+	sum := 0.0
+	for _, value := range [2]counter{&second, &first} {
+		sum += value.inc()
+	}
+	Mem.O2 = sum
+}
+
+type ring struct {
+	Link  *linkedField
+	Count float64
+}
+
+type PointerReads struct {
+	play.Archetype `archetype:"name=PointerReads"`
+}
+
+func (*PointerReads) UpdateSequential() {
+	Pointers.Head.X, Pointers.Tail.X = Mem.A0, Mem.A1
+	Pointers.Rings[0].Link, Pointers.Rings[1].Link = &Pointers.Head, &Pointers.Tail
+	current := &Pointers.Rings[1]
+	if Mem.A0 < Mem.A1 {
+		current = &Pointers.Rings[0]
+	}
+	link, whole := current.Link, *current
+	current.Link = &Pointers.Tail
+	link.X += 1
+	whole.Link.X += 2
+	Mem.O0, Mem.O1 = Pointers.Head.X, Pointers.Tail.X
+}
+
+func shiftLinks(index int, links ...*linkedField) float64 {
+	for i, link := range links {
+		link.X += float64(i + 1)
+	}
+	links[index].X += 2
+	links[index] = links[0]
+	links[index].X += 10
+	return replaced(index, links...) + links[1].X - links[0].X
+}
+
+func replaced(index int, links ...*linkedField) float64 {
+	links[index], links[0] = links[0], links[index]
+	links[0] = links[1]
+	return links[0].inc()
+}
+
+func advance(parts ...*plainPart) {
+	for _, part := range parts {
+		part.X += 1
+	}
+}
+
+type VariadicPointers struct {
+	play.Archetype `archetype:"name=VariadicPointers"`
+}
+
+func (*VariadicPointers) UpdateSequential() {
+	first, second := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
+	part := plainPart{1}
+	Mem.O2 = shiftLinks(int(Mem.A1), &first, &second)
+	advance(&part, &part)
+	Mem.O0, Mem.O1 = first.X, second.X
+	Mem.O3 = replaced(int(Mem.A1), &first, &second) + part.X - 3
+}
+
+type LoopVariables struct {
+	play.Archetype `archetype:"name=LoopVariables"`
+}
+
+func (*LoopVariables) UpdateSequential() {
+	first := plainPart{Mem.A0}
+	last := &first
+	for i := range 3 {
+		current := plainPart{Mem.A1 + float64(i)}
+		last = &current
+	}
+	Mem.O0 = last.X
+	best, found := &first, false
+	for i := 0; i < 3 && !found; i++ {
+		current := plainPart{Mem.A1 + float64(i)}
+		if current.X > best.X {
+			best, found = &current, true
+			current.X += 1
+		}
+	}
+	Mem.O2 = best.X
+	best = &first
+	for i := 0; i < 3; i++ {
+		current := plainPart{Mem.A1 + float64(i)}
+		if i == 0 {
+			best = &current
+			break
+		}
+	}
+	Mem.O1 = best.X
+	sum := 0.0
+	for i := range 3 {
+		best = &first
+		for step := range 2 {
+			current := plainPart{Mem.A1 + float64(i)}
+			if step == i {
+				best = &current
+				break
+			}
+		}
+		sum += best.X
+	}
+	Mem.O3 = sum + 3
+	counted := 9
+	index := &counted
+	for i := 0; ; i++ {
+		index = &i
+		if i == 4 {
+			break
+		}
+	}
+	Mem.O4 = float64(*index)
+}
+
+type ContainerSearch struct {
+	play.Archetype `archetype:"name=ContainerSearch"`
+}
+
+func (*ContainerSearch) UpdateSequential() {
+	list := sonolus.NewVarArray[float64](4)
+	list.Append(3)
+	list.Append(5)
+	list.Append(5)
+	if list.Contains(Mem.A1) && !list.Contains(4) {
+		Mem.O0 = 1
+	}
+	Mem.O1, Mem.O2, Mem.O3 = float64(list.Index(Mem.A1)), float64(list.Index(4)), float64(list.LastIndex(Mem.A1))
+	values, at := [3]float64{3, 5, 7}, 0
+	for at < 3 {
+		if values[at] > Mem.A1 {
+			break
+		}
+		at++
+	}
+	Mem.O4 = float64(at) + 5
+}
+
+type ContainerPop struct {
+	play.Archetype `archetype:"name=ContainerPop"`
+}
+
+func (*ContainerPop) UpdateSequential() {
+	list := sonolus.NewVarArray[float64](3)
+	list.Append(1)
+	list.Append(Mem.A0)
+	list.Append(Mem.A1)
+	Mem.O0 = list.Pop()
+	last := list.Pop()
+	list.Append(9)
+	Mem.O1, Mem.O2 = last, list.Get(0)
+	Mem.O3 = list.Pop() + 2*list.Pop()
+	Mem.O4 = float64(list.Len()) + 1
+}
+
+type SharedPart struct {
+	play.Archetype `archetype:"name=SharedPart"`
+	X              float64 `archetype:"shared"`
+}
+
+func (part *SharedPart) UpdateSequential() { part.X = 0 }
+
+func sharedPart(index int) *SharedPart {
+	return (sonolus.EntityRef[SharedPart]{Index: float64(index)}).Get()
+}
+
+func sharedParts() sonolus.VarArray[*SharedPart] {
+	parts := sonolus.NewVarArray[*SharedPart](3)
+	parts.Append(sharedPart(1))
+	parts.Append(sharedPart(2))
+	return parts
+}
+
+type ContainerViews struct {
+	play.Archetype `archetype:"name=ContainerViews"`
+}
+
+func (*ContainerViews) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X, sharedPart(3).X = Mem.A0, Mem.A1, 7
+	parts := sharedParts()
+	Mem.O0 = parts.Get(1).X
+	first := parts.RemoveAt(0)
+	Mem.O1 = first.X
+	parts.Append(sharedPart(3))
+	parts.SortFunc(func(a, b *SharedPart) bool { return a.X > b.X })
+	parts.Get(0).X += 1
+	Mem.O2 = sharedPart(3).X
+	sharedPart(3).X = 7
+	Mem.O3 = parts.Get(0).X
+	Mem.O4 = parts.Pop().X
+}
+
+type EntityViewSwap struct {
+	play.Archetype `archetype:"name=EntityViewSwap"`
+}
+
+func (*EntityViewSwap) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	first, second := sharedPart(1), sharedPart(2)
+	first, second = second, first
+	Mem.O0, Mem.O1 = first.X, second.X
+	first.X = 9
+	Mem.O2 = sharedPart(2).X
+}

@@ -16,7 +16,8 @@ import (
 // @sonolus/sonolus.js@9.7.5 with sonolus.js-compiler@1.8.5 (9840015) builds for
 // the same callback, except RangeFuncReturn which checks Go-only range-over-func
 // loop returns, and the cases from PointerRebind on, which check Go pointers and
-// have no sonolus.js counterpart. Slots follow levelMemory in testdata/jsparity; output slots 6..10
+// have no sonolus.js counterpart. Those from ContainerSearch on check containers
+// against their documented behavior. Slots follow levelMemory in testdata/jsparity; output slots 6..10
 // are pre-filled with 999.
 var jsParityCases = []struct {
 	archetype string
@@ -111,6 +112,20 @@ var jsParityCases = []struct {
 	{"AssertionFails", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 1, 8: 6, 9: 2}},
 	{"LevelPointerCopies", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 11, 8: 6, 9: 6, 10: 5}},
 	{"SelfPointer", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 4, 8: 6}},
+	{"LoopStorage", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 10}},
+	{"LevelWholeValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 9, 8: 31, 9: 9}},
+	{"PointerComparisons", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 50, 7: 6, 8: 3, 9: 2, 10: 12}},
+	{"AssignmentOrder", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 8, 9: 16, 10: 221}},
+	{"TypeSwitchNil", map[int]float64{0: 3}, map[int]float64{6: 2, 7: 4, 8: 1, 9: 2, 10: 1}},
+	{"TypeSwitchCopies", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 6, 8: 3, 9: 5, 10: 3}},
+	{"RangePointers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 8, 7: 7, 8: 17}},
+	{"PointerReads", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 5}},
+	{"VariadicPointers", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 15, 7: 5, 8: 15, 9: 16}},
+	{"LoopVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 6, 9: 17, 10: 4}},
+	{"ContainerSearch", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 1, 8: -1, 9: 2, 10: 7}},
+	{"ContainerPop", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 1, 9: 11, 10: 1}},
+	{"ContainerViews", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 8, 9: 7, 10: 5}},
+	{"EntityViewSwap", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 9}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
@@ -144,7 +159,7 @@ func TestJSParity(t *testing.T) {
 	for _, test := range jsParityCases {
 		for _, level := range allLevels {
 			t.Run(test.archetype+"/"+level.String(), func(t *testing.T) {
-				mem := make([]float64, 22)
+				mem := make([]float64, 34)
 				for slot := 6; slot <= 10; slot++ {
 					mem[slot] = 999
 				}
