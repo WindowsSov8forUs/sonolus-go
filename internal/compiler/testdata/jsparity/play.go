@@ -2553,4 +2553,30 @@ func (l *LoopFunctions) UpdateSequential() {
 	}
 	Mem.O0 = totals
 	Mem.O1 = marks + unused*0
+	// The inner loop stores what the variable starts with in every outer pass.
+	reads, doubles := 0.0, 0.0
+	for i := 0; i < 2; i++ {
+		made := pairOf(Mem.A0+float64(i), Mem.A1)
+		part := plainPart{Mem.A1 + float64(i)}
+		read := made.Get
+		twice := part.twice
+		for j := 0; j < 2; j++ {
+			reads += read(j)
+			doubles += twice()
+			read = made.Get
+			twice = part.twice
+		}
+	}
+	// The flag ends the loop in the pass that finds something.
+	first := paired{Mem.A0, 1}
+	found, done := &first, false
+	for i := 0; i < 4 && !done; i++ {
+		next := paired{Mem.A1 + float64(i), 2}
+		hit := next.X > found.X
+		if hit {
+			found = &next
+		}
+		done = done || hit
+	}
+	Mem.O2 = (found.X*10+found.Y)*10000 + reads*100 + doubles
 }

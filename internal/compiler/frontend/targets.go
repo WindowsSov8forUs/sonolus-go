@@ -4,7 +4,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
+	"math"
+	"math/bits"
 	"reflect"
 	"slices"
 
@@ -373,7 +374,7 @@ func (l *lowerer) missedTarget(region *loopRegion) (missedUse targetUse, stale, 
 		index   int
 	}
 	reached, followed := map[key]map[int][][2]int{}, map[key]map[int][][2]int{}
-	var constants map[int]localConstants
+	var constants *branchConstants
 	for _, use := range l.targetUses[region.uses:] {
 		if use.history.birth > region.birth {
 			continue
@@ -432,7 +433,7 @@ func (l *lowerer) checkPassTargets() {
 	if len(l.errs) != 0 {
 		return
 	}
-	var constants map[int]localConstants
+	var constants *branchConstants
 	reported := map[ast.Node]bool{}
 	for _, target := range l.passTargets {
 		use, stale := l.staleUse(target, nil)
@@ -451,7 +452,7 @@ func (l *lowerer) checkPassTargets() {
 
 // staleUse finds a use of a target whose variable was replaced after the target
 // was assigned.
-func (l *lowerer) staleUse(target passTarget, constants map[int]localConstants) (targetUse, bool) {
+func (l *lowerer) staleUse(target passTarget, constants *branchConstants) (targetUse, bool) {
 	spans := l.reachedBy(target.history.tag, target.index, constants, target.locals)
 	for _, use := range l.targetUses {
 		if use.history == target.history && !use.nilOnly && within(spans, use.at) {
@@ -470,17 +471,17 @@ func within(spans map[int][][2]int, at lowerPosition) bool {
 // whose condition they settle is followed to one side only: a flag set together
 // with the tag ends the loop. With the variables of a target it returns only the
 // positions at which these have been declared anew and written since.
-func (l *lowerer) reachedBy(tag ir.Place, value int, constants map[int]localConstants, variables map[int]bool) map[int][][2]int {
+func (l *lowerer) reachedBy(tag ir.Place, value int, constants *branchConstants, variables map[int]bool) map[int][][2]int {
 	const (
 		assigned = iota
 		declared
 		replaced
 	)
 	type state struct{ block, stage int }
-	blocks := l.builder.Function().Blocks
+	order := diagnosticBlockOrder(l.builder.Function())
 	result := map[int][][2]int{}
 	entered := [...]map[int]localConstants{{}, {}, {}}
-	var pending []state
+	pending := map[state]bool{}
 	wanted, declarations := assigned, map[lowerPosition]bool{}
 	if variables != nil {
 		wanted = replaced
@@ -519,40 +520,52 @@ func (l *lowerer) reachedBy(tag ir.Place, value int, constants map[int]localCons
 			if stage == declared && storesTo(store, variables) {
 				stage, from = replaced, index+1
 			}
-			known.store(store)
+			constants.store(known, store)
 		}
 		if stage == wanted {
 			result[block.ID] = append(result[block.ID], [2]int{from, len(block.Instructions)})
 		}
-		known.follow(block.Terminator, func(target int, known localConstants) {
+		constants.follow(known, block.Terminator, func(target int, known localConstants) {
 			if known.enter(entered[stage], target) {
-				pending = append(pending, state{target, stage})
+				pending[state{target, stage}] = true
 			}
 		})
 	}
-	for _, block := range blocks {
-		known := maps.Clone(constants[block.ID])
-		if known == nil && constants != nil {
-			known = localConstants{}
+	assigns := func(instruction ir.Instruction) bool {
+		store, ok := instruction.(ir.Store)
+		return ok && same(store.Place)
+	}
+	for _, block := range order {
+		if !slices.ContainsFunc(block.Instructions, assigns) {
+			continue
+		}
+		known, reached := constants.at(block.ID)
+		if !reached {
+			continue
 		}
 		for index, instruction := range block.Instructions {
 			store, ok := instruction.(ir.Store)
 			if !ok {
 				continue
 			}
-			known.store(store)
+			constants.store(known, store)
 			if !same(store.Place) {
 				continue
 			}
 			if constant, ok := store.Value.(ir.Const); !ok || constant.Value == float64(value) {
-				next(block, index+1, assigned, maps.Clone(known))
+				next(block, index+1, assigned, slices.Clone(known))
 			}
 		}
 	}
 	for len(pending) != 0 {
-		at := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		next(blocks[at.block], 0, at.stage, maps.Clone(entered[at.stage][at.block]))
+		for _, block := range order {
+			for stage := range entered {
+				if at := (state{block.ID, stage}); pending[at] {
+					delete(pending, at)
+					next(block, 0, stage, slices.Clone(entered[stage][block.ID]))
+				}
+			}
+		}
 	}
 	return result
 }
@@ -569,156 +582,297 @@ func storesTo(store ir.Store, locals map[int]bool) bool {
 
 type localSlot struct{ id, offset int }
 
-// localConstants holds the slots known to have a constant value. nil follows
-// every branch to both sides.
-type localConstants map[localSlot]float64
+// constantSet has a bit for each constant a slot can have. Without any it can
+// have every value.
+type constantSet uint64
 
-func (known localConstants) store(store ir.Store) {
+// falseOrTrue has the first two of branchConstants.constants.
+const falseOrTrue constantSet = 1<<0 | 1<<1
+
+// localConstants holds the constants of each slot of branchConstants.tested. nil
+// follows every branch to both sides.
+type localConstants []constantSet
+
+// branchConstants is what is known about the slots that decide a branch.
+type branchConstants struct {
+	tested map[localSlot]int
+	// constants are the values the bits of a constantSet stand for, 0 and 1 first.
+	constants []float64
+	// entered holds what is known at the start of every block.
+	entered map[int]localConstants
+}
+
+// at returns a copy of what is known at the start of a block, and false for a
+// block that is never executed.
+func (constants *branchConstants) at(block int) (localConstants, bool) {
+	if constants == nil {
+		return nil, true
+	}
+	known, reached := constants.entered[block]
+	return slices.Clone(known), reached
+}
+
+// store records what a store changes.
+func (constants *branchConstants) store(known localConstants, store ir.Store) {
 	if known == nil {
 		return
 	}
 	switch place := store.Place.(type) {
 	case ir.LocalPlace:
-		slot := localSlot{place.ID, place.Offset}
-		if value, ok := known.value(store.Value); ok {
-			known[slot] = value
-		} else {
-			delete(known, slot)
+		if index, ok := constants.tested[localSlot{place.ID, place.Offset}]; ok {
+			known[index] = constants.values(known, store.Value)
 		}
 	case ir.IndexedLocalPlace:
-		maps.DeleteFunc(known, func(slot localSlot, _ float64) bool { return slot.id == place.ID })
+		for slot, index := range constants.tested {
+			if slot.id == place.ID {
+				known[index] = 0
+			}
+		}
 	}
 }
 
-// value evaluates what loop conditions are made of.
-func (known localConstants) value(expr ir.Expr) (float64, bool) {
+func (constants *branchConstants) only(value float64) constantSet {
+	index := slices.Index(constants.constants, value)
+	if index < 0 {
+		index = len(constants.constants)
+		if index == 64 || math.IsNaN(value) {
+			return 0
+		}
+		constants.constants = append(constants.constants, value)
+	}
+	return 1 << index
+}
+
+// values evaluates what loop conditions are made of.
+func (constants *branchConstants) values(known localConstants, expr ir.Expr) constantSet {
 	switch expr := expr.(type) {
 	case ir.Const:
-		return expr.Value, true
+		return constants.only(expr.Value)
 	case ir.Load:
 		if place, ok := expr.Place.(ir.LocalPlace); ok {
-			value, ok := known[localSlot{place.ID, place.Offset}]
-			return value, ok
+			if index, ok := constants.tested[localSlot{place.ID, place.Offset}]; ok {
+				return known[index]
+			}
 		}
 	case ir.RuntimeCall:
-		args := make([]float64, len(expr.Args))
+		sets, calls := make([]constantSet, len(expr.Args)), 1
 		for index, arg := range expr.Args {
-			value, ok := known.value(arg)
-			if !ok {
-				return 0, false
+			sets[index] = constants.values(known, arg)
+			calls *= bits.OnesCount64(uint64(sets[index]))
+			if calls == 0 || calls > 256 {
+				return 0
 			}
-			args[index] = value
 		}
-		truth := false
-		switch expr.Function {
-		case resource.RuntimeFunctionAdd:
-			sum := 0.0
-			for _, arg := range args {
-				sum += arg
+		if expr.Function == resource.RuntimeFunctionAdd && calls > 1 {
+			// A loop that counts would find another value in every pass.
+			return 0
+		}
+		args, results := make([]float64, len(sets)), constantSet(0)
+		for call := range calls {
+			rest := call
+			for index, set := range sets {
+				count := bits.OnesCount64(uint64(set))
+				choice := rest % count
+				rest /= count
+				for range choice {
+					set &= set - 1
+				}
+				args[index] = constants.constants[bits.TrailingZeros64(uint64(set))]
 			}
-			return sum, true
-		case resource.RuntimeFunctionAnd:
-			truth = !slices.Contains(args, 0)
-		case resource.RuntimeFunctionOr:
-			truth = slices.ContainsFunc(args, func(arg float64) bool { return arg != 0 })
-		case resource.RuntimeFunctionNot:
-			truth = args[0] == 0
-		case resource.RuntimeFunctionEqual:
-			truth = args[0] == args[1]
-		case resource.RuntimeFunctionNotEqual:
-			truth = args[0] != args[1]
-		case resource.RuntimeFunctionLess:
-			truth = args[0] < args[1]
-		case resource.RuntimeFunctionLessOr:
-			truth = args[0] <= args[1]
-		case resource.RuntimeFunctionGreater:
-			truth = args[0] > args[1]
-		case resource.RuntimeFunctionGreaterOr:
-			truth = args[0] >= args[1]
-		default:
-			return 0, false
+			result, ok := constantResult(expr.Function, args)
+			value := constants.only(result)
+			if !ok || value == 0 {
+				return 0
+			}
+			results |= value
 		}
-		if truth {
-			return 1, true
-		}
-		return 0, true
+		return results
 	}
-	return 0, false
+	return 0
+}
+
+func constantResult(function resource.RuntimeFunction, args []float64) (float64, bool) {
+	truth := false
+	switch function {
+	case resource.RuntimeFunctionAdd:
+		sum := 0.0
+		for _, arg := range args {
+			sum += arg
+		}
+		return sum, true
+	case resource.RuntimeFunctionAnd:
+		truth = !slices.Contains(args, 0)
+	case resource.RuntimeFunctionOr:
+		truth = slices.ContainsFunc(args, func(arg float64) bool { return arg != 0 })
+	case resource.RuntimeFunctionNot:
+		truth = args[0] == 0
+	case resource.RuntimeFunctionEqual:
+		truth = args[0] == args[1]
+	case resource.RuntimeFunctionNotEqual:
+		truth = args[0] != args[1]
+	case resource.RuntimeFunctionLess:
+		truth = args[0] < args[1]
+	case resource.RuntimeFunctionLessOr:
+		truth = args[0] <= args[1]
+	case resource.RuntimeFunctionGreater:
+		truth = args[0] > args[1]
+	case resource.RuntimeFunctionGreaterOr:
+		truth = args[0] >= args[1]
+	default:
+		return 0, false
+	}
+	if truth {
+		return 1, true
+	}
+	return 0, true
 }
 
 // constantsWithin returns what is known at the start of every block. Only the
 // blocks made for the loop have all their ways in: an outer loop still being
 // lowered can bring anything back changed to the others, and an earlier goto can
 // enter the loop there.
-func (l *lowerer) constantsWithin(before int) map[int]localConstants {
-	blocks := l.builder.Function().Blocks
-	entered, pending := map[int]localConstants{}, make([]int, before)
-	for id := range pending {
-		entered[id], pending[id] = localConstants{}, id
+func (l *lowerer) constantsWithin(before int) *branchConstants {
+	constants := &branchConstants{tested: l.testedSlots(), constants: []float64{0, 1}, entered: map[int]localConstants{}}
+	pending := map[int]bool{}
+	for id := range before {
+		constants.entered[id], pending[id] = make(localConstants, len(constants.tested)), true
 	}
+	order := diagnosticBlockOrder(l.builder.Function())
 	for len(pending) != 0 {
-		block := blocks[pending[len(pending)-1]]
-		pending = pending[:len(pending)-1]
-		known := maps.Clone(entered[block.ID])
-		for _, instruction := range block.Instructions {
-			if store, ok := instruction.(ir.Store); ok {
-				known.store(store)
+		for _, block := range order {
+			if !pending[block.ID] {
+				continue
 			}
+			delete(pending, block.ID)
+			known := slices.Clone(constants.entered[block.ID])
+			for _, instruction := range block.Instructions {
+				if store, ok := instruction.(ir.Store); ok {
+					constants.store(known, store)
+				}
+			}
+			constants.follow(known, block.Terminator, func(target int, known localConstants) {
+				if known.enter(constants.entered, target) {
+					pending[target] = true
+				}
+			})
 		}
-		known.follow(block.Terminator, func(target int, known localConstants) {
-			if known.enter(entered, target) {
-				pending = append(pending, target)
-			}
-		})
 	}
-	return entered
+	return constants
 }
 
-// enter keeps what all ways into a block agree on and reports whether the block
-// is new or knows less than before.
+// testedSlots numbers the slots whose values can decide a branch.
+func (l *lowerer) testedSlots() map[localSlot]int {
+	tested := map[localSlot]int{}
+	var test func(ir.Expr)
+	test = func(expr ir.Expr) {
+		switch expr := expr.(type) {
+		case ir.Load:
+			if place, ok := expr.Place.(ir.LocalPlace); ok {
+				slot := localSlot{place.ID, place.Offset}
+				if _, known := tested[slot]; !known {
+					tested[slot] = len(tested)
+				}
+			}
+		case ir.RuntimeCall:
+			for _, arg := range expr.Args {
+				test(arg)
+			}
+		}
+	}
+	blocks := l.builder.Function().Blocks
+	for _, block := range blocks {
+		switch terminator := block.Terminator.(type) {
+		case ir.Branch:
+			test(terminator.Condition)
+		case ir.Switch:
+			test(terminator.Value)
+		}
+	}
+	for size := -1; size != len(tested); {
+		size = len(tested)
+		for _, block := range slices.Backward(blocks) {
+			for _, instruction := range slices.Backward(block.Instructions) {
+				if store, ok := instruction.(ir.Store); ok {
+					if place, ok := store.Place.(ir.LocalPlace); ok {
+						if _, known := tested[localSlot{place.ID, place.Offset}]; known {
+							test(store.Value)
+						}
+					}
+				}
+			}
+		}
+	}
+	return tested
+}
+
+// enter adds what another way into a block allows and reports whether the block is
+// new or knows less than before.
 func (known localConstants) enter(entered map[int]localConstants, target int) bool {
 	before, seen := entered[target]
 	if !seen {
-		entered[target] = maps.Clone(known)
+		entered[target] = slices.Clone(known)
 		return true
 	}
-	size := len(before)
-	maps.DeleteFunc(before, func(slot localSlot, value float64) bool {
-		same, ok := known[slot]
-		return !ok || same != value
-	})
-	return len(before) != size
+	changed := false
+	for index, set := range before {
+		merged := set | known[index]
+		if known[index] == 0 {
+			merged = 0
+		}
+		if set != 0 && merged != set {
+			before[index] = merged
+			changed = true
+		}
+	}
+	return changed
 }
 
 // follow visits the blocks a terminator can lead to.
-func (known localConstants) follow(terminator ir.Terminator, visit func(int, localConstants)) {
-	branch, ok := terminator.(ir.Branch)
-	if !ok || known == nil {
-		for _, target := range terminatorTargets(terminator) {
-			visit(target, known)
+func (constants *branchConstants) follow(known localConstants, terminator ir.Terminator, visit func(int, localConstants)) {
+	var condition ir.Expr
+	var targets func(float64) int
+	switch terminator := terminator.(type) {
+	case ir.Switch:
+		condition = terminator.Value
+		targets = func(value float64) int {
+			for _, item := range terminator.Cases {
+				if item.Value == value {
+					return item.Target
+				}
+			}
+			return terminator.Default
 		}
-		return
-	}
-	if value, settled := known.value(branch.Condition); settled {
-		if value != 0 {
-			visit(branch.True, known)
-		} else {
-			visit(branch.False, known)
+	case ir.Branch:
+		condition = terminator.Condition
+		targets = func(value float64) int {
+			if value == 0 {
+				return terminator.False
+			}
+			return terminator.True
 		}
-		return
 	}
-	// A condition kept in a variable is known on either side.
-	load, ok := branch.Condition.(ir.Load)
-	place, local := load.Place.(ir.LocalPlace)
-	if !ok || !local {
-		visit(branch.True, known)
-		visit(branch.False, known)
-		return
+	if known != nil && condition != nil {
+		load, _ := condition.(ir.Load)
+		place, local := load.Place.(ir.LocalPlace)
+		index := constants.tested[localSlot{place.ID, place.Offset}]
+		set := constants.values(known, condition)
+		if _, branch := terminator.(ir.Branch); branch && local && set == 0 {
+			set = falseOrTrue
+		}
+		for rest := set; rest != 0; rest &= rest - 1 {
+			value := constants.constants[bits.TrailingZeros64(uint64(rest))]
+			if local {
+				// A condition kept in a variable is known on either side.
+				known[index] = constants.only(value)
+			}
+			visit(targets(value), known)
+		}
+		if set != 0 {
+			return
+		}
 	}
-	for truth, target := range []int{branch.False, branch.True} {
-		side := maps.Clone(known)
-		side[localSlot{place.ID, place.Offset}] = float64(truth)
-		visit(target, side)
+	for _, target := range terminatorTargets(terminator) {
+		visit(target, known)
 	}
 }
 
