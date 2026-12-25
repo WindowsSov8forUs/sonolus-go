@@ -126,6 +126,7 @@ var jsParityCases = []struct {
 	{"ContainerPop", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 1, 9: 11, 10: 1}},
 	{"ContainerViews", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 8, 9: 7, 10: 5}},
 	{"EntityViewSwap", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 9}},
+	{"EntityViewMethod", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 7, 9: 8}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

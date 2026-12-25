@@ -1921,3 +1921,23 @@ func (*EntityViewSwap) UpdateSequential() {
 	first.X = 9
 	Mem.O2 = sharedPart(2).X
 }
+
+func (part *SharedPart) add(x float64) { part.X += x }
+
+type EntityViewMethod struct {
+	play.Archetype `archetype:"name=EntityViewMethod"`
+}
+
+func (*EntityViewMethod) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	part := sharedPart(1)
+	add := part.add
+	part = sharedPart(2)
+	add(4)
+	Mem.O0, Mem.O1 = sharedPart(1).X, sharedPart(2).X
+	func() {
+		defer part.add(3)
+		part = sharedPart(1)
+	}()
+	Mem.O2, Mem.O3 = sharedPart(1).X, sharedPart(2).X
+}

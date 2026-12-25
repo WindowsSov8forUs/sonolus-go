@@ -5299,6 +5299,8 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				} else {
 					receiverValue = l.copyPointerValue("bound.pointer", receiverValue, selector)
 				}
+			} else if receiverValue.entity != nil {
+				receiverValue = l.allocEntityView("bound.entity", receiverValue, selector)
 			}
 			if symbol, exists := catalog.LookupObject(fn); exists {
 				return l.catalogCallable(symbol, &receiverValue), true
