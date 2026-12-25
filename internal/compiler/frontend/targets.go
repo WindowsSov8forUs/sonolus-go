@@ -1405,27 +1405,33 @@ func (l *lowerer) adoptable(receiver lowerValue) bool {
 }
 
 // adoptReceiver gives a function variable its own copy of a bound receiver. The
-// receiver belongs to the method value expression and changes when it runs again.
+// receiver belongs to the method value expression and changes when it runs again,
+// or to another function variable and changes with that one.
 func (l *lowerer) adoptReceiver(destination, source *staticCallable, node ast.Node) *staticCallable {
-	if source.receiver == nil || source.receiver.callable != nil || !l.outlives(destination.history) {
+	if source.receiver == nil || source.receiver.callable != nil {
 		return source
 	}
-	if source.function == nil && !l.adoptable(source.receiver.value) {
+	receiver, owner := source.receiver.value, destination.history
+	switch outlives := l.outlives(owner); {
+	case outlives && (source.function != nil || l.adoptable(receiver)):
+	case source.receiverOwner == nil || source.receiverOwner == owner:
 		return source
+	case outlives:
+		owner = nil
 	}
 	for _, candidate := range destination.alternatives {
-		if candidate.ownsReceiver && candidate.function == source.function && candidate.identity == source.identity && sameTypeSubstitutions(candidate.substitutions, source.substitutions) {
-			l.storeDescriptor(candidate.receiver.value, source.receiver.value, node)
+		if owner != nil && candidate.receiverOwner == owner && candidate.function == source.function && candidate.identity == source.identity && sameTypeSubstitutions(candidate.substitutions, source.substitutions) {
+			l.storeDescriptor(candidate.receiver.value, receiver, node)
 			return candidate
 		}
 	}
-	value := l.own(destination.history, func() lowerValue {
-		return l.newDescriptorCell("bound.receiver", source.receiver.value.type_, node)
+	value := l.own(owner, func() lowerValue {
+		return l.newDescriptorCell("bound.receiver", receiver.type_, node)
 	})
-	l.storeDescriptor(value, source.receiver.value, node)
+	l.storeDescriptor(value, receiver, node)
 	owned := *source
 	owned.receiver = &callArgument{value: value}
-	owned.ownsReceiver = true
+	owned.receiverOwner = owner
 	return &owned
 }
 

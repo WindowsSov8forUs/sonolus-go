@@ -1202,7 +1202,7 @@ type staticCallable struct {
 	literal         *ast.FuncLit
 	pkg             *packages.Package
 	receiver        *callArgument
-	ownsReceiver    bool
+	receiverOwner   *targetHistory
 	captures        map[types.Object]lowerValue
 	callables       map[types.Object]*staticCallable
 	substitutions   map[*types.TypeParam]types.Type

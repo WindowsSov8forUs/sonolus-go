@@ -2609,3 +2609,27 @@ func (l *LoopFunctions) UpdateSequential() {
 	}
 	Mem.O4 = sums
 }
+
+type CopiedFunctions struct {
+	play.Archetype `archetype:"name=CopiedFunctions"`
+}
+
+// Each copy of a function variable keeps the receiver it was given.
+func (c *CopiedFunctions) UpdateSequential() {
+	near, far := plainPart{Mem.A0}, plainPart{Mem.A1}
+	pair, other := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	twice := func() float64 { return 0 }
+	read := func(int) float64 { return 0 }
+	for range 2 {
+		twice = near.twice
+		read = pair.Get
+	}
+	kept := twice
+	first := read
+	for range 2 {
+		twice = far.twice
+		first = other.Get
+	}
+	Mem.O0, Mem.O1 = kept(), twice()
+	Mem.O2, Mem.O3 = read(0), first(0)
+}
