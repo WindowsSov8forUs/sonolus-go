@@ -1212,7 +1212,31 @@ type staticCallable struct {
 	touchIter       *touchIterator
 	resultType      types.Type
 	frozenTag       bool
-	intrinsic       func(*ast.CallExpr, []callArgument) lowerValue
+	intrinsic       func(*ast.CallExpr, *callArgument, []callArgument) lowerValue
+}
+
+// operands returns the values an iterator uses when it is called.
+func (callable *staticCallable) operands() []lowerValue {
+	switch {
+	case callable.iterator != nil:
+		return []lowerValue{callable.iterator.receiver}
+	case callable.streamIter != nil:
+		return []lowerValue{callable.streamIter.receiver, {slots: []ir.Expr{callable.streamIter.start}}}
+	}
+	return nil
+}
+
+// arguments returns the elements of a variadic parameter, also as the array that
+// holds them.
+func (variadic *variadicValue) arguments() []lowerValue {
+	values := slices.Clone(variadic.elements)
+	for _, callable := range variadic.callables {
+		values = append(values, lowerValue{callable: callable})
+	}
+	if variadic.array != nil {
+		values = append(values, *variadic.array)
+	}
+	return values
 }
 
 type containerIterator struct {
@@ -5377,7 +5401,9 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				return nil, false
 			}
 			receiverValue := l.callReceiver(selector, fn)
-			if isContainerValue(receiverValue) {
+			if receiverValue.container != nil {
+				receiverValue = directContainerAlternative(receiverValue)
+			} else if receiverValue.containerVariant != nil {
 				receiverValue = l.copyContainerValue("bound.container", receiverValue, selector)
 			} else if isStaticPointer(receiverValue) {
 				if receiverValue.aggregatePointer != nil || receiverValue.aggregate != nil && isPointerType(receiverValue.type_) {
@@ -5389,7 +5415,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				receiverValue = l.allocEntityView("bound.entity", receiverValue, selector)
 			}
 			if symbol, exists := catalog.LookupObject(fn); exists {
-				return l.catalogCallable(symbol, &receiverValue), true
+				return l.catalogCallable(symbol, &callArgument{value: receiverValue}), true
 			}
 			receiver := callArgument{value: receiverValue}
 			return &staticCallable{function: fn, pkg: l.packages[fn.Pkg()], receiver: &receiver, substitutions: l.callableTypeSubstitutions(fn, selector)}, true
@@ -5432,7 +5458,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 		}
 	}
 	if symbol, exists := intrinsic.LookupObject(fn); exists && symbol.Kind == intrinsic.RuntimeFunction {
-		return &staticCallable{identity: symbol.Package + "." + symbol.Name, intrinsic: func(call *ast.CallExpr, args []callArgument) lowerValue {
+		return &staticCallable{identity: symbol.Package + "." + symbol.Name, intrinsic: func(call *ast.CallExpr, _ *callArgument, args []callArgument) lowerValue {
 			values := make([]lowerValue, len(args))
 			for index, argument := range args {
 				if argument.callable != nil {
@@ -5447,8 +5473,8 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 	return &staticCallable{function: fn, pkg: l.packages[fn.Pkg()], substitutions: l.callableTypeSubstitutions(fn, expr)}, true
 }
 
-func (l *lowerer) catalogCallable(symbol *catalog.Symbol, receiver *lowerValue) *staticCallable {
-	return &staticCallable{identity: symbol.Key(), intrinsic: func(call *ast.CallExpr, args []callArgument) lowerValue {
+func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *staticCallable {
+	return &staticCallable{identity: symbol.Key(), receiver: bound, intrinsic: func(call *ast.CallExpr, receiver *callArgument, args []callArgument) lowerValue {
 		if symbol.Internal {
 			l.errorAt(call, "Sonolus API %s is not part of the public callback catalog", symbol.Key())
 			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
@@ -5461,8 +5487,10 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, receiver *lowerValue) 
 			l.errorAt(call, "Sonolus API %s cannot write during %s callback", symbol.Key(), l.phase)
 			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
 		}
-		actualReceiver := receiver
-		if actualReceiver == nil && symbol.Receiver != "" {
+		var actualReceiver *lowerValue
+		if receiver != nil {
+			actualReceiver = &receiver.value
+		} else if symbol.Receiver != "" {
 			if len(args) == 0 || args[0].callable != nil {
 				l.errorAt(call, "Sonolus method expression %s requires an explicit receiver", symbol.Key())
 				return zeroValue(l.pkg.TypesInfo.TypeOf(call))
@@ -9020,7 +9048,7 @@ func (l *lowerer) inlineStaticCallable(call *ast.CallExpr, callable *staticCalla
 		defer func() { l.typeSubstitutions = l.typeSubstitutions[:len(l.typeSubstitutions)-1] }()
 	}
 	if callable.intrinsic != nil {
-		return callable.intrinsic(call, args)
+		return callable.intrinsic(call, callable.receiver, args)
 	}
 	if callable.tag.type_ != nil {
 		return l.inlineCallableAlternatives(call, callable, args)
@@ -9116,7 +9144,7 @@ func (l *lowerer) extendContainerValue(n *ast.CallExpr, receiver lowerValue, seq
 		places:    append(append([]ir.Place(nil), bufferSize.places...), ir.Places(backing)...),
 		container: &containerValue{kind: "VarArray", capacity: c.capacity, stride: c.stride, element: c.element, dataLocal: &first},
 	}
-	yield := &staticCallable{intrinsic: func(call *ast.CallExpr, arguments []callArgument) lowerValue {
+	yield := &staticCallable{intrinsic: func(call *ast.CallExpr, _ *callArgument, arguments []callArgument) lowerValue {
 		if len(arguments) != 1 || arguments[0].callable != nil {
 			l.errorAt(call, "VarArray.Extend sequence must yield one value")
 			return scalarValue(ir.Const{}, types.Typ[types.Bool])

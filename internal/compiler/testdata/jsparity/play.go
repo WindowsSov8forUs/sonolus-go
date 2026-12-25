@@ -2402,6 +2402,70 @@ func (o *OuterTargets) UpdateSequential() {
 	}
 }
 
+func pairOf(first, second float64) sonolus.VarArray[float64] {
+	pair := sonolus.NewVarArray[float64](3)
+	pair.Append(first)
+	pair.Append(second)
+	return pair
+}
+
+func weigh(weights ...float64) func(float64) float64 {
+	return func(x float64) float64 { return x*weights[0] + weights[1] }
+}
+
+type OuterFunctions struct {
+	play.Archetype `archetype:"name=OuterFunctions"`
+}
+
+// So does what a stored function uses without naming it: the container of a
+// method value or an iterator, and the elements of a variadic parameter.
+func (o *OuterFunctions) UpdateSequential() {
+	count := func() int { return 0 }
+	func() {
+		single := sonolus.NewVarArray[float64](3)
+		single.Append(Mem.A0)
+		count = single.Len
+	}()
+	unused := pairOf(Mem.A0, 7).Get(1) + scribble(Mem.A0)
+	Mem.O0 = float64(count())
+	total := func() float64 { return 0 }
+	func() {
+		values := pairOf(Mem.A0, Mem.A1).Values()
+		total = func() float64 {
+			sum := 0.0
+			for value := range values {
+				sum = sum*2 + value
+			}
+			return sum
+		}
+	}()
+	unused += pairOf(7, Mem.A1).Get(0) + scribble(Mem.A1)
+	Mem.O1 = total() + Mem.A1
+	line := weigh(1, 0)
+	func() {
+		slope := Mem.A0 * 2
+		line = weigh(slope, Mem.A1)
+	}()
+	unused += scribble(Mem.A0)
+	Mem.O2 = line(Mem.A1)
+	near, far := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	read := near.Get
+	first := 0.0
+	for i := 0; i < 3; i++ {
+		first += read(0)
+		read = far.Get
+	}
+	Mem.O3 = first
+	var pick func(int) float64
+	for i := 0; i < 2; i++ {
+		if pick != nil {
+			Mem.O4 = pick(0) * 10
+		}
+		pick = far.Get
+	}
+	Mem.O4 += read(1)*4 + unused*0
+}
+
 func scaled(scale func(float64) float64, x float64) float64 {
 	if scale == nil {
 		return -1

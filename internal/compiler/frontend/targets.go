@@ -169,6 +169,11 @@ func (l *lowerer) keepTargets(value any, owner *targetHistory, visited map[*stat
 				l.keepTargets(element, owner, visited)
 			}
 		}
+		if value.variadic != nil {
+			for _, argument := range value.variadic.arguments() {
+				l.keepTargets(argument, owner, visited)
+			}
+		}
 		l.keepTargets(value.callable, owner, visited)
 	case *staticCallable:
 		if value == nil || visited[value] {
@@ -186,16 +191,20 @@ func (l *lowerer) keepTargets(value any, owner *targetHistory, visited map[*stat
 		for _, captured := range value.callables {
 			l.keepTargets(captured, owner, visited)
 		}
+		for _, operand := range value.operands() {
+			l.keepTargets(operand, owner, visited)
+		}
 	}
 }
 
 // keep does the same for a variable that value refers to.
 func (variant *finiteVariant[T]) keep(l *lowerer, owner *targetHistory, visited map[*staticCallable]bool) {
-	history := variant.history
-	if history == nil || history.oldest <= owner.oldest {
-		return
+	if history := variant.history; history != nil {
+		if history.oldest <= owner.oldest {
+			return
+		}
+		history.oldest = owner.oldest
 	}
-	history.oldest = owner.oldest
 	for _, target := range variant.alternatives {
 		ids := map[int]bool{}
 		collectTargetLocals(target, ids)
@@ -873,6 +882,17 @@ func collectTargetLocals(value any, ids map[int]bool) {
 	}
 }
 
+// collectVariantLocals collects the storage of a variant. One without a history
+// is no variable, which would answer for its targets itself.
+func collectVariantLocals[T any](variant *finiteVariant[T], ids map[int]bool) {
+	collectValueLocals(variant.tag, ids)
+	if variant.history == nil {
+		for _, target := range variant.alternatives {
+			collectTargetLocals(target, ids)
+		}
+	}
+}
+
 // collectValueLocals collects the storage of a value itself, not what its
 // pointers refer to.
 func collectValueLocals(value lowerValue, ids map[int]bool) {
@@ -883,13 +903,13 @@ func collectValueLocals(value lowerValue, ids map[int]bool) {
 		collectLocalIDsPlace(place, ids)
 	}
 	if value.pointer != nil {
-		collectValueLocals(value.pointer.tag, ids)
+		collectVariantLocals(&value.pointer.finiteVariant, ids)
 	}
 	if value.aggregatePointer != nil {
-		collectValueLocals(value.aggregatePointer.tag, ids)
+		collectVariantLocals(value.aggregatePointer, ids)
 	}
 	if value.containerVariant != nil {
-		collectValueLocals(value.containerVariant.tag, ids)
+		collectVariantLocals(value.containerVariant, ids)
 	}
 	if value.interface_ != nil {
 		collectValueLocals(value.interface_.tag, ids)
@@ -916,6 +936,11 @@ func collectValueLocals(value lowerValue, ids map[int]bool) {
 			collectLocalIDsExpr(container.memoryEntity, ids)
 		}
 	}
+	if value.variadic != nil {
+		for _, argument := range value.variadic.arguments() {
+			collectValueLocals(argument, ids)
+		}
+	}
 	if value.callable != nil {
 		collectCallableLocals(value.callable, ids, map[*staticCallable]bool{})
 	}
@@ -931,7 +956,7 @@ func collectCallableLocals(callable *staticCallable, ids map[int]bool, visited m
 		return
 	}
 	visited[callable] = true
-	collectValueLocals(callable.tag, ids)
+	collectVariantLocals(&callable.finiteVariant, ids)
 	if callable.receiver != nil {
 		collectValueLocals(callable.receiver.value, ids)
 		collectCallableLocals(callable.receiver.callable, ids, visited)
@@ -941,6 +966,9 @@ func collectCallableLocals(callable *staticCallable, ids map[int]bool, visited m
 	}
 	for _, captured := range callable.callables {
 		collectCallableLocals(captured, ids, visited)
+	}
+	for _, operand := range callable.operands() {
+		collectValueLocals(operand, ids)
 	}
 }
 
@@ -1161,14 +1189,40 @@ func (l *lowerer) matchIndexCells(known, indexes []ir.Expr) ([]lowerValue, []ir.
 	return cells, sources, len(cells) != 0
 }
 
+// adoptable reports whether a copy of the receiver of a catalog method lasts
+// longer than the pass being lowered. A container of the pass does not.
+func (l *lowerer) adoptable(receiver lowerValue) bool {
+	if receiver.container != nil || receiver.stream != nil {
+		return false
+	}
+	ids := map[int]bool{}
+	if receiver.containerVariant == nil {
+		collectValueLocals(receiver, ids)
+		return len(ids) != 0
+	}
+	for _, container := range receiver.containerVariant.alternatives {
+		collectValueLocals(container, ids)
+	}
+	region := l.regions[len(l.regions)-1]
+	for id := range ids {
+		if l.isPassLocal(region, id) {
+			return false
+		}
+	}
+	return true
+}
+
 // adoptReceiver gives a function variable its own copy of a bound receiver. The
 // receiver belongs to the method value expression and changes when it runs again.
 func (l *lowerer) adoptReceiver(destination, source *staticCallable, node ast.Node) *staticCallable {
-	if source.receiver == nil || source.receiver.callable != nil || source.function == nil || source.intrinsic != nil || !l.outlives(destination.history) {
+	if source.receiver == nil || source.receiver.callable != nil || !l.outlives(destination.history) {
+		return source
+	}
+	if source.function == nil && !l.adoptable(source.receiver.value) {
 		return source
 	}
 	for _, candidate := range destination.alternatives {
-		if candidate.ownsReceiver && candidate.function == source.function && sameTypeSubstitutions(candidate.substitutions, source.substitutions) {
+		if candidate.ownsReceiver && candidate.function == source.function && candidate.identity == source.identity && sameTypeSubstitutions(candidate.substitutions, source.substitutions) {
 			l.storeDescriptor(candidate.receiver.value, source.receiver.value, node)
 			return candidate
 		}

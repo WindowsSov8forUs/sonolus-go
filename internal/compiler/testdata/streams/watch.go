@@ -66,4 +66,16 @@ func (note *Note) Preprocess() {
 		watch.Debug.Log(value.Value)
 	}
 	watch.Debug.Log(Replay.Summary.Get().X)
+	keys := func(yield func(float64) bool) {}
+	func() {
+		start := Replay.Summary.Get().X - 5
+		keys = Replay.Notes[0].KeysFrom(start)
+	}()
+	func() {
+		other := Replay.Summary.Get().Y * 100
+		watch.Debug.Log(other)
+	}()
+	for key := range keys {
+		watch.Debug.Log(key + 10)
+	}
 }
