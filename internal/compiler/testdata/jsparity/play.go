@@ -5,6 +5,7 @@ package main
 import (
 	"math"
 
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/testdata/jsparity/iterators"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
@@ -866,6 +867,22 @@ type mixedWhole struct {
 	Next *float64
 	None noData
 	Nils [2]noData
+}
+
+type RangeConstants struct {
+	play.Archetype `archetype:"name=RangeConstants"`
+}
+
+func (*RangeConstants) UpdateSequential() {
+	values, sum, last := [3]float64{0, 0, 2}, k(0), k(1)
+	for i, value := range values {
+		if value == 2 {
+			last = float64(i) - 2
+			break
+		}
+		sum += value*(Mem.A1/Mem.N0) + float64(i)
+	}
+	Mem.O0, Mem.O1 = sum, last*(Mem.A1/Mem.N0)
 }
 
 type PointerFieldAddr struct {
@@ -1991,4 +2008,231 @@ func (*EntityViewItems) UpdateSequential() {
 	part.Items.Append(7)
 	Mem.O0, Mem.O1 = float64(sharedPart(1).Items.Len()), float64(sharedPart(2).Items.Len())
 	Mem.O2, Mem.O3 = sharedPart(1).Items.Get(0), items.Get(1)
+}
+
+type EntityViewRange struct {
+	play.Archetype `archetype:"name=EntityViewRange"`
+}
+
+func (*EntityViewRange) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X, sharedPart(3).X = Mem.A0, Mem.A1, 9
+	views := [2]*SharedPart{sharedPart(1), sharedPart(2)}
+	for i, view := range views {
+		views[1] = sharedPart(3)
+		view.X += float64(i) + 1
+	}
+	Mem.O0, Mem.O1, Mem.O2 = sharedPart(1).X, sharedPart(2).X, sharedPart(3).X
+	last := sharedPart(1)
+	for _, last = range views {
+	}
+	Mem.O3 = last.X
+}
+
+type RangeVariables struct {
+	play.Archetype `archetype:"name=RangeVariables"`
+}
+
+func (*RangeVariables) UpdateSequential() {
+	var kept [3]*float64
+	for i, value := range [3]float64{Mem.A0, Mem.A1, 7} {
+		value += float64(i)
+		kept[i] = &value
+	}
+	Mem.O0, Mem.O1, Mem.O2 = *kept[0], *kept[1], *kept[2]
+	sum := 0.0
+outer:
+	for i, row := range [2][2]float64{{1, 2}, {4, 3}} {
+		repeats := 0
+	again:
+		for _, value := range row {
+			if value == Mem.A0 && repeats > 0 {
+				continue outer
+			}
+			sum = sum*10 + value
+		}
+		if repeats <= i {
+			repeats++
+			goto again
+		}
+	}
+	Mem.O3 = sum
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	for i, part := range [2]*plainPart{&Pointers.First, &Pointers.Second} {
+		value := part.X + float64(i)
+		kept[i] = &value
+	}
+	Mem.O4 = *kept[0]*10 + *kept[1]
+}
+
+type RangeTargets struct {
+	play.Archetype `archetype:"name=RangeTargets"`
+}
+
+func (*RangeTargets) UpdateSequential() {
+	numbers, others := [3]float64{Mem.A0, Mem.A1, 7}, [3]float64{}
+	var kept [4]float64
+	i := 3
+	for i, kept[i] = range numbers {
+	}
+	Mem.O0 = kept[0]*100 + kept[1]*10 + kept[3]
+	current, sum := &numbers, 0.0
+	for _, value := range current {
+		current, numbers[2] = &others, 1
+		sum = sum*10 + value
+	}
+	Mem.O1 = sum
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	Pointers.Parts = [2]*plainPart{&Pointers.First, &Pointers.Second}
+	for i, part := range &Pointers.Parts {
+		Pointers.Parts[1] = &Pointers.First
+		part.X += float64(i) + 1
+	}
+	Mem.O2, Mem.O3 = Pointers.First.X, Pointers.Second.X
+	Pointers.Owners = [2]ownership{{&Pointers.First, Mem.A0}, {&Pointers.Second, Mem.A1}}
+	owners, at := [3]ownership{}, 2
+	for at, owners[at] = range Pointers.Owners {
+	}
+	Mem.O4 = owners[2].Count
+}
+
+type RangeFuncValues struct {
+	play.Archetype `archetype:"name=RangeFuncValues"`
+}
+
+func (*RangeFuncValues) UpdateSequential() {
+	pairs := func(yield func(int, float64) bool) { _ = yield(0, Mem.A0) && yield(1, Mem.A1) && yield(2, 7) }
+	count, sum := 0.0, 0.0
+	for range pairs {
+		count++
+	}
+	for _ = range pairs {
+		count += 10
+	}
+	for i := range pairs {
+		sum += float64(i)
+	}
+	Mem.O0, Mem.O1 = count, sum
+	var kept [4]float64
+	i := 3
+	for i, kept[i] = range pairs {
+	}
+	Mem.O2, Mem.O3 = kept[0]*100+kept[1]*10+kept[2], kept[3]
+	sum = 0
+	for _, value := range pairs {
+		if value == Mem.A1 {
+			goto next
+		}
+		sum += value
+	next:
+		sum *= 10
+	}
+	Mem.O4 = sum
+}
+
+type RangeFuncNested struct {
+	play.Archetype `archetype:"name=RangeFuncNested"`
+}
+
+func (*RangeFuncNested) UpdateSequential() {
+	find := func(limit float64) float64 {
+		for a := range iterators.Upto(Mem.A0) {
+			for b := range iterators.Upto(a) {
+				if a*b > limit {
+					return a*10 + b
+				}
+			}
+		}
+		return -1
+	}
+	Mem.O0, Mem.O1 = find(Mem.A1), find(100)
+	rows := func(yield func(float64) bool) {
+	next:
+		for row := 0.0; row < 3; row++ {
+			for range 2 {
+				if !yield(row) {
+					return
+				}
+				if row == 1 {
+					continue next
+				}
+			}
+		}
+	}
+	sum := 0.0
+next:
+	for i := 1.0; i < 4; i++ {
+		for row := range rows {
+			sum = sum*2 + row + i
+			if row == i {
+				continue next
+			}
+		}
+	}
+	Mem.O2 = sum
+}
+
+type RangeFuncExits struct {
+	play.Archetype `archetype:"name=RangeFuncExits"`
+}
+
+func (*RangeFuncExits) UpdateSequential() {
+	Mem.O4 = 0
+	count := func(yield func(float64) bool) {
+		defer func() { Mem.O4 = Mem.O4*4 + 1 }()
+		for i := 1.0; i <= Mem.A0; i++ {
+			if !yield(i) {
+				Mem.O4 = Mem.O4*4 + 2
+				return
+			}
+		}
+	}
+	double := func(yield func(float64) bool) {
+		for value := range count {
+			if !yield(value * 2) {
+				Mem.O4 = Mem.O4*4 + 3
+				break
+			}
+		}
+	}
+	find := func(limit float64) (found float64) {
+		for value := range double {
+			for other := range iterators.Upto(value) {
+				if value+other > limit {
+					return value*10 + other
+				}
+			}
+		}
+		return -1
+	}
+	Mem.O0 = find(Mem.A1)
+	Mem.O1 = find(100)
+	named := func() (result float64) {
+		for value := range func(yield func(float64) bool) { yield(Mem.A1); result *= 10 } {
+			return value + 1
+		}
+		return -1
+	}
+	Mem.O2 = named()
+	sum := 0.0
+outer:
+	for i := 1.0; i < 5; i++ {
+		for value := range count {
+			sum = sum*2 + value
+			if i == 3 {
+				break outer
+			}
+			if value == i {
+				continue outer
+			}
+		}
+	}
+	for value := range count {
+		if value == 2 {
+			goto done
+		}
+		sum += 1000
+	}
+	sum = -1
+done:
+	Mem.O3 = sum
 }

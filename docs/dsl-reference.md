@@ -353,8 +353,9 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 算术、比较、逻辑短路、显式数值转换，以及 `go/types` 可证明的 bool/int/float constant builtin 结果（例如 `len("static")`）；这不会开放 runtime string。
 - `if/else`、三段式与条件 `for`、expression/type `switch`、`fallthrough`、`goto`、带标签或无标签的 `break`/`continue`、`return`。`goto` 直接 lower 为函数内 CFG 跳转；跨作用域、跳过变量声明等非法目标继续由 Go 类型检查器拒绝。
 - 单次注册的 `defer`，包括 runtime 分支中的 defer、参数立即求值、闭包引用捕获、命名返回值修改与 LIFO 执行。循环中的 defer 或与 `goto` 共存的 defer 可能重复注册，需要 Sonolus 不具备的 runtime defer stack，因此稳定拒绝。
-- `range` 整数、定长数组、定长数组指针、静态 variadic 参数和 catalog 容器。与 Go 一致，数组值在进入 value iteration 前复制快照；数组指针表达式只求值一次并从原 backing 实时读取。只迭代 index 时允许 nil 数组指针，因为不会发生解引用。`len`/`cap` 同样接受定长数组指针并直接返回静态长度。
-- Go 1.25 range-over-func 的 0/1/2 value yield、`break`、`continue` 和外层 `return`。
+- `range` 整数、定长数组、定长数组指针、静态 variadic 参数和 catalog 容器。与 Go 一致，数组值在进入 value iteration 前复制快照；数组指针表达式只求值一次并从原 backing 实时读取；用 `=` 接收时先算好左边各个位置，再开始写入。只迭代 index 时允许 nil 数组指针，因为不会发生解引用。`len`/`cap` 同样接受定长数组指针并直接返回静态长度。
+- 不在关卡内存、实体等存储里的数组，即局部变量、literal、函数返回值、package 常量表、variadic 参数和指向局部数组的指针，`range` 时与 sonolus.js 一样按元素逐个展开循环体：下标和常量元素在每一份里都是编译期常量，每个元素也有自己的循环变量。展开没有长度上限，编译产物随元素个数变大；`-O 0` 不复用各份循环体的临时存储，元素较多时可能超出临时内存上限而编译失败，`-O 1` 和 `-O 2` 会复用；数组较长又不需要这些常量时，写成 `for i := range len(values)` 再按下标读取，就仍是一个运行时循环。存储里的数组、容器和整数的 `range` 一直是运行时循环。
+- Go 1.25 range-over-func 的 0/1/2 value yield、`break`、`continue`、`goto` 和外层 `return`；离开循环时与 Go 一致，先执行迭代函数余下的代码和 `defer`，再返回或跳转；迭代函数可以来自其他 package，也可以嵌套遍历同一个迭代函数；接收的变量可以比 yield 的值少。
 - `play.Touches.Values()` 与 `play.Touches.Items()` 提供当前 frame touch 集合的 value/index-value iterator；进入 iterator 时冻结 touch count，每个 Touch 从原 RuntimeTouch backing 读取。低层 `Count/Get` 保留为显式索引访问。
 - 时间 facade 与 Py 的模式语义一致：Play、Watch、Tutorial 都提供 `Now`、`Delta`、`Scaled`、`Previous` 与 `OffsetAdjusted`；Tutorial 的 `Scaled`、`OffsetAdjusted` 等于 `Now`，`Previous` 为 `Now-Delta`。Preview 只提供谱面 timing 转换，不伪造 runtime frame 时间。
 - 跨用户包 helper、具体方法、泛型实例、立即调用闭包、命名/多返回值和裸 return。泛型实例在 inline frame 内使用具体 type substitution，因此 scalar、`[N]T`、`struct{...T}`、generic named type、`*T`、`Zero[T]` 与 `SlotsOf[T]` 都按实例化后的多槽 layout lowering。
@@ -384,7 +385,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 普通运行时 slice/map/string 操作和未登记 builtin。
 - 无法枚举有限 backing/target 集合的动态容器或调用，以及容器 descriptor 向 runtime storage 的逃逸。
 - `VarArray`、`ArrayMap`、`ArraySet` 的元素或 key 里含有 pointer、interface、函数或另一个容器。请改存值、数组下标或 `EntityRef`；`EntityRef.Get()` 得到的 view 保存的是实体编号，可以放进容器。
-- 通过指针、接口或闭包使用前面某一轮的循环体内变量，而编译器不能确定它还没有被后面一轮覆盖。循环体内的变量和 `for` 语句声明的变量各轮共用一份存储，例如只在满足条件时保存 `&current`、循环结束后再用，或者一轮末尾保存、下一轮开头再用，都会报编译错误。需要跨轮保留时，复制变量的值，或者把变量声明在循环外。能确定不会覆盖时可以这样写：每一轮都重新保存；保存后马上 `break`；循环条件检查局部变量里的标志或 `best == nil`。
+- 通过指针、接口或闭包使用前面某一轮的循环体内变量，而编译器不能确定它还没有被后面一轮覆盖。循环体内的变量和 `for` 语句声明的变量各轮共用一份存储（按元素展开的数组 `range` 除外），例如只在满足条件时保存 `&current`、循环结束后再用，或者一轮末尾保存、下一轮开头再用，都会报编译错误。需要跨轮保留时，复制变量的值，或者把变量声明在循环外。能确定不会覆盖时可以这样写：每一轮都重新保存；保存后马上 `break`；循环条件检查局部变量里的标志或 `best == nil`。
 - 关卡内存等持久存储里含有指向自身类型指针的结构体（例如 `type Item struct { Next *Item }`）。局部变量可以用这种结构体。
 - callback-local pointer/container/interface descriptor 不能进入 package static、Archetype、replay 或其他未声明的跨 callback storage。LevelMemory/LevelData 的 pointer/interface 字段与 Archetype 的直接 `shared` interface 字段是持久例外：compiler 将 package object pointer lowering 为同一 semantic storage 内的稳定 handle，将 entity-view payload lowering 为 entity index，并与 concrete-type tag 一起保存；不会把 Go descriptor 或 Runtime 堆对象写入 EngineData。Catalog container descriptor 仍不能经 pointer/interface 逃逸。
 

@@ -1,6 +1,9 @@
 package main
 
-import "github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
+import (
+	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
+)
 
 type part struct{ X float64 }
 
@@ -89,6 +92,53 @@ func (note *Note) Terminate() {
 		}
 		note.Value += best.X
 	}
+}
+
+type lane struct{ Values [3]float64 }
+
+type linked struct {
+	Values [3]float64
+	Head   *part
+}
+
+type lanes struct {
+	sonolus.LevelMemoryResource
+	Left      lane
+	Near, Far linked
+}
+
+var Lanes = lanes{}
+
+type Slide struct {
+	play.Archetype `archetype:"name=Slide"`
+	Value          float64 `archetype:"memory"`
+}
+
+// An array in level memory is read in a loop, also through a pointer.
+func (slide *Slide) UpdateSequential() {
+	left := &Lanes.Left
+	kept := &slide.Value
+	for i, value := range left.Values {
+		if i == 1 {
+			kept = &value
+		}
+	}
+	slide.Value = *kept
+}
+
+// So is one in a struct with a pointer field, when the target is chosen at runtime.
+func (slide *Slide) UpdateParallel() {
+	side := &Lanes.Near
+	if slide.Value > 1 {
+		side = &Lanes.Far
+	}
+	kept := &slide.Value
+	for i, value := range side.Values {
+		if i == 1 {
+			kept = &value
+		}
+	}
+	slide.Value = *kept
 }
 
 func main() {}
