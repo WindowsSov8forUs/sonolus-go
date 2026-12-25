@@ -5,6 +5,7 @@ package main
 import (
 	"math"
 
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/testdata/jsparity/iterators"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
@@ -2126,4 +2127,46 @@ func (*RangeFuncValues) UpdateSequential() {
 		sum *= 10
 	}
 	Mem.O4 = sum
+}
+
+type RangeFuncNested struct {
+	play.Archetype `archetype:"name=RangeFuncNested"`
+}
+
+func (*RangeFuncNested) UpdateSequential() {
+	find := func(limit float64) float64 {
+		for a := range iterators.Upto(Mem.A0) {
+			for b := range iterators.Upto(a) {
+				if a*b > limit {
+					return a*10 + b
+				}
+			}
+		}
+		return -1
+	}
+	Mem.O0, Mem.O1 = find(Mem.A1), find(100)
+	rows := func(yield func(float64) bool) {
+	next:
+		for row := 0.0; row < 3; row++ {
+			for range 2 {
+				if !yield(row) {
+					return
+				}
+				if row == 1 {
+					continue next
+				}
+			}
+		}
+	}
+	sum := 0.0
+next:
+	for i := 1.0; i < 4; i++ {
+		for row := range rows {
+			sum = sum*2 + row + i
+			if row == i {
+				continue next
+			}
+		}
+	}
+	Mem.O2 = sum
 }

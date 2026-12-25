@@ -1235,11 +1235,17 @@ type touchIterator struct {
 	touchType types.Type
 }
 
+// rangeYield is the yield function of a loop over an iterator function. It runs the
+// loop body, which is a part of the function that contains the loop: owner to
+// callStack are the state there.
 type rangeYield struct {
 	statement *ast.RangeStmt
-	owner     *lowerFrame
 	active    lowerValue
 	label     string
+	owner     *lowerFrame
+	pkg       *packages.Package
+	labels    map[string]labeledTargets
+	callStack map[any]bool
 }
 
 type callArgument struct {
@@ -1399,11 +1405,6 @@ type deferredCall struct {
 	pkg      *packages.Package
 }
 
-type returnRedirect struct {
-	owner *lowerFrame
-	depth int
-}
-
 type labeledTargets struct {
 	breakTarget    *ir.Block
 	continueTarget *ir.Block
@@ -1450,7 +1451,6 @@ type lowerer struct {
 	keptLocals                map[int]bool
 	indexCells                map[int]bool
 	gotoLoops                 map[*ast.LabeledStmt]token.Pos
-	returnFrames              []returnRedirect
 	callStarts                []lowerPosition
 	typeSubstitutions         []map[*types.TypeParam]types.Type
 	dynamicDepth              int
@@ -9305,6 +9305,7 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	if len(yield.active.slots) == 1 {
 		l.guardWith(call, yield.active.slots[0], "range-over-func producer called yield after it returned false", false)
 	}
+	restore := l.enterRangeBody(yield)
 	for i, target := range targets {
 		if args[i].callable != nil {
 			l.errorAt(call, "range-over-func cannot yield callable values")
@@ -9319,13 +9320,12 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	restoreLabel := l.pushLabel(yield.label, broken, continued)
 	l.breaks = append(l.breaks, broken)
 	l.continues = append(l.continues, continued)
-	l.returnFrames = append(l.returnFrames, returnRedirect{owner: yield.owner, depth: len(l.frames)})
 	l.dynamic(func() { l.stmts(statement.Body.List) })
-	l.returnFrames = l.returnFrames[:len(l.returnFrames)-1]
 	l.jump(continued)
 	l.breaks = l.breaks[:len(l.breaks)-1]
 	l.continues = l.continues[:len(l.continues)-1]
 	restoreLabel()
+	restore()
 	l.setCurrent(continued)
 	l.store(result, lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{ir.Const{Value: 1}}}, call)
 	l.jump(merge)
@@ -9337,6 +9337,28 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	l.jump(merge)
 	l.setCurrent(merge)
 	return result
+}
+
+// enterRangeBody goes from an iterator function back to the function with the loop.
+func (l *lowerer) enterRangeBody(yield *rangeYield) func() {
+	pkg, labels, callStack := l.pkg, l.labels, l.callStack
+	l.pkg, l.labels, l.callStack = yield.pkg, yield.labels, yield.callStack
+	l.frames = append(l.frames, yield.owner)
+	return func() {
+		l.frames = l.frames[:len(l.frames)-1]
+		l.pkg, l.labels, l.callStack = pkg, labels, callStack
+	}
+}
+
+// rangeFunc lowers a loop over an iterator function.
+func (l *lowerer) rangeFunc(n *ast.RangeStmt, label string, callable *staticCallable) {
+	yield := &rangeYield{
+		statement: n, label: label, owner: l.frames[len(l.frames)-1], pkg: l.pkg,
+		labels: maps.Clone(l.labels), callStack: maps.Clone(l.callStack),
+	}
+	yield.active = l.allocZeroed("range.yield.active", types.Typ[types.Bool], n)
+	l.store(yield.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
+	l.inlineStaticCallable(&ast.CallExpr{Fun: n.X}, callable, []callArgument{{callable: &staticCallable{yield: yield}}})
 }
 
 func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCallable, args []callArgument) lowerValue {
@@ -10126,12 +10148,6 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 		l.store(deferred.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
 	case *ast.ReturnStmt:
 		frame := l.frames[len(l.frames)-1]
-		if len(l.returnFrames) != 0 {
-			redirect := l.returnFrames[len(l.returnFrames)-1]
-			if len(l.frames) == redirect.depth {
-				frame = redirect.owner
-			}
-		}
 		l.storeReturn(frame, n)
 		l.returnJump(frame)
 	case *ast.EmptyStmt:
@@ -11264,11 +11280,7 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 					l.errorAt(n.X, "range-over-func requires one statically known sequence target")
 					return
 				}
-				call := &ast.CallExpr{Fun: n.X}
-				owner := l.frames[len(l.frames)-1]
-				active := l.allocZeroed("range.yield.active", types.Typ[types.Bool], n)
-				l.store(active, lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{ir.Const{Value: 1}}}, n)
-				l.inlineStaticCallable(call, callable, []callArgument{{callable: &staticCallable{yield: &rangeYield{statement: n, owner: owner, active: active, label: label}}}})
+				l.rangeFunc(n, label, callable)
 				return
 			}
 		}
@@ -11311,11 +11323,7 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		}
 		frozenTag := l.materialize("range.container.tag", collection.containerVariant.tag, n)
 		callable := indexedCallableVariant(l, callables, frozenTag, n)
-		call := &ast.CallExpr{Fun: n.X}
-		owner := l.frames[len(l.frames)-1]
-		active := l.allocZeroed("range.yield.active", types.Typ[types.Bool], n)
-		l.store(active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
-		l.inlineStaticCallable(call, callable, []callArgument{{callable: &staticCallable{yield: &rangeYield{statement: n, owner: owner, active: active, label: label}}}})
+		l.rangeFunc(n, label, callable)
 		return
 	}
 	if basic, ok := types.Unalias(collection.type_).Underlying().(*types.Basic); ok && basic.Kind() == types.Int {
