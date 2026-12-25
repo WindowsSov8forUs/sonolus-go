@@ -2236,3 +2236,24 @@ outer:
 done:
 	Mem.O3 = sum
 }
+
+func half[T int | float64](x T) float64 { return float64(x / 2) }
+
+type ratio[T int | float64] struct{ Top, Bottom T }
+
+func (r ratio[T]) whole() T { return r.Top / r.Bottom }
+
+type GenericDivision struct {
+	play.Archetype `archetype:"name=GenericDivision"`
+}
+
+// An integer division truncates in generic code too, also when both operands are
+// constants.
+func (g *GenericDivision) UpdateSequential() {
+	Mem.O0 = half(7)
+	Mem.O1 = half(7.0)
+	Mem.O2 = float64(ratio[int]{-7, 2}.whole())
+	table := [4]float64{Mem.A0, Mem.A1, 2, 1}
+	Mem.O3 = table[ratio[int]{3, 2}.whole()]
+	Mem.O4 = ratio[float64]{3, 2}.whole()
+}

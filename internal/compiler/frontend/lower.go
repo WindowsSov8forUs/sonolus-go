@@ -4146,8 +4146,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			left, leftConstant := a.slots[0].(ir.Const)
 			right, rightConstant := b.slots[0].(ir.Const)
 			if leftConstant && rightConstant {
-				if value, folded := foldBinaryConstants(n.Op, left.Value, right.Value, l.pkg.TypesInfo.TypeOf(n)); folded {
-					return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{ir.Const{Value: value}}}
+				resultType := l.resolveType(l.pkg.TypesInfo.TypeOf(n))
+				if value, folded := foldBinaryConstants(n.Op, left.Value, right.Value, resultType); folded {
+					return lowerValue{type_: resultType, slots: []ir.Expr{ir.Const{Value: value}}}
 				}
 			}
 		}

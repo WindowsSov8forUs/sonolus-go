@@ -137,6 +137,7 @@ var jsParityCases = []struct {
 	{"RangeFuncValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 33, 7: 3, 8: 357, 9: 0, 10: 3070}},
 	{"RangeFuncNested", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 32, 7: -1, 8: 5287}},
 	{"RangeFuncExits", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 42, 7: -1, 8: 60, 9: 1017, 10: 15047065}},
+	{"GenericDivision", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 3.5, 8: -3, 9: 5, 10: 1.5}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
