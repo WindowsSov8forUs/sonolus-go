@@ -1845,14 +1845,6 @@ func (*ContainerSearch) UpdateSequential() {
 		Mem.O0 = 1
 	}
 	Mem.O1, Mem.O2, Mem.O3 = float64(list.Index(Mem.A1)), float64(list.Index(4)), float64(list.LastIndex(Mem.A1))
-	values, at := [3]float64{3, 5, 7}, 0
-	for at < 3 {
-		if values[at] > Mem.A1 {
-			break
-		}
-		at++
-	}
-	Mem.O4 = float64(at) + 5
 }
 
 type ContainerPop struct {
