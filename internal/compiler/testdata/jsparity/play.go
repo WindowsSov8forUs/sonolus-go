@@ -2344,3 +2344,60 @@ func (n *NamedResults) UpdateSequential() {
 	}
 	Mem.O4 = last().area()
 }
+
+type frame struct {
+	Corner *square
+	Shape  figure
+	Depth  float64
+}
+
+func scribble(size float64) float64 {
+	first, second := square{size}, strip{size, size}
+	for i := 0; i < 2; i++ {
+		first.Side += second.Long
+		second.Wide += first.Side
+	}
+	return first.area() + second.area()
+}
+
+type OuterTargets struct {
+	play.Archetype `archetype:"name=OuterTargets"`
+}
+
+// What a closure stores in a variable outside it keeps its values after the
+// call, with everything it points to.
+func (o *OuterTargets) UpdateSequential() {
+	box := &frame{Corner: &square{1}, Depth: 2}
+	set := func() { box = &frame{Corner: &square{Mem.A0}, Shape: &strip{Mem.A1, 2}, Depth: Mem.A1} }
+	set()
+	unused := scribble(Mem.A0)
+	Mem.O0 = box.Corner.Side*10 + box.Depth
+	func() {
+		next := &frame{Depth: Mem.A0}
+		box = next
+		next.Corner = &square{Mem.A1}
+	}()
+	unused += scribble(Mem.A1)
+	Mem.O1 = box.Corner.Side + box.Depth
+	total := 0.0
+	for i := 0; i < 2; i++ {
+		func() {
+			defer func() { box = &frame{Shape: &strip{float64(i) + Mem.A0, 10}, Depth: 1} }()
+			unused += scribble(Mem.A0)
+		}()
+		unused += scribble(Mem.A1)
+		total += box.Shape.area() + box.Depth
+	}
+	Mem.O2 = total - 29
+	scale := func(x float64) float64 { return x }
+	func() {
+		corner := &square{Mem.A1}
+		scale = func(x float64) float64 { return x * corner.Side }
+	}()
+	unused += scribble(Mem.A0)
+	Mem.O3 = scale(Mem.A0)
+	Mem.O4 = 9
+	if unused == 0 {
+		Mem.O4 = 0
+	}
+}

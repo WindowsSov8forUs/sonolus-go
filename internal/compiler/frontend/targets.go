@@ -26,6 +26,14 @@ type targetHistory struct {
 	// perPass is set once a target is a variable that every pass of a loop
 	// declares anew.
 	perPass bool
+	// oldest is the lowest birth of this variable and those that refer to it.
+	oldest int
+}
+
+// outsideCall reports whether the variable, or one that refers to it, exists
+// longer than the inlined call being lowered.
+func (history *targetHistory) outsideCall(l *lowerer) bool {
+	return len(l.localScopes) != 0 && history.oldest <= l.scopeBirths[len(l.scopeBirths)-1]
 }
 
 // targetUse records how many targets a dispatch knew when it was lowered.
@@ -86,7 +94,7 @@ func (l *lowerer) newTargetHistory(tag lowerValue) *targetHistory {
 	if l.payloadBirth != 0 {
 		birth = l.payloadBirth
 	}
-	return &targetHistory{birth: birth, tag: tag.places[0]}
+	return &targetHistory{birth: birth, oldest: birth, tag: tag.places[0]}
 }
 
 // targets returns the alternatives a dispatch has to cover.
@@ -110,10 +118,11 @@ func (variant *finiteVariant[T]) include(l *lowerer, value T, equal func(T, T) b
 		collectTargetLocals(value, ids)
 		return ids
 	}
-	if len(l.localScopes) != 0 && history.birth <= l.scopeBirths[len(l.scopeBirths)-1] {
+	if history.outsideCall(l) {
 		for id := range locals() {
 			l.keepLocal(id)
 		}
+		l.keepTargets(value, history, map[*staticCallable]bool{})
 	}
 	if len(l.regions) != 0 && history.birth <= l.regions[len(l.regions)-1].birth {
 		l.targetAdds = append(l.targetAdds, targetAdd{history: history, index: index, locals: locals, remove: func(index int) {
@@ -131,6 +140,70 @@ func (l *lowerer) keepLocal(id int) {
 		l.keptLocals = map[int]bool{}
 	}
 	l.keptLocals[id] = true
+}
+
+// keepTargets keeps the storage that value, a target of the variable owner,
+// refers to, now and after later assignments in the call.
+func (l *lowerer) keepTargets(value any, owner *targetHistory, visited map[*staticCallable]bool) {
+	switch value := value.(type) {
+	case lowerValue:
+		if value.pointer != nil {
+			value.pointer.keep(l, owner, visited)
+		}
+		if value.aggregatePointer != nil {
+			value.aggregatePointer.keep(l, owner, visited)
+		}
+		if value.containerVariant != nil {
+			value.containerVariant.keep(l, owner, visited)
+		}
+		if value.interface_ != nil {
+			value.interface_.keep(l, owner, visited)
+		}
+		if value.aggregate != nil {
+			for _, field := range value.aggregate.fields {
+				l.keepTargets(field, owner, visited)
+			}
+		}
+		if value.callableArray != nil {
+			for _, element := range value.callableArray.elements {
+				l.keepTargets(element, owner, visited)
+			}
+		}
+		l.keepTargets(value.callable, owner, visited)
+	case *staticCallable:
+		if value == nil || visited[value] {
+			return
+		}
+		visited[value] = true
+		value.keep(l, owner, visited)
+		if value.receiver != nil {
+			l.keepTargets(value.receiver.value, owner, visited)
+			l.keepTargets(value.receiver.callable, owner, visited)
+		}
+		for _, captured := range value.captures {
+			l.keepTargets(captured, owner, visited)
+		}
+		for _, captured := range value.callables {
+			l.keepTargets(captured, owner, visited)
+		}
+	}
+}
+
+// keep does the same for a variable that value refers to.
+func (variant *finiteVariant[T]) keep(l *lowerer, owner *targetHistory, visited map[*staticCallable]bool) {
+	history := variant.history
+	if history == nil || history.oldest <= owner.oldest {
+		return
+	}
+	history.oldest = owner.oldest
+	for _, target := range variant.alternatives {
+		ids := map[int]bool{}
+		collectTargetLocals(target, ids)
+		for id := range ids {
+			l.keepLocal(id)
+		}
+		l.keepTargets(target, owner, visited)
+	}
 }
 
 // outlives reports whether a variable exists longer than one pass of the loop
@@ -160,7 +233,7 @@ func (l *lowerer) own(history *targetHistory, build func() lowerValue) lowerValu
 	}
 	for id := range ids {
 		l.ownedLocals[id] = history.birth
-		if len(l.localScopes) != 0 && history.birth <= l.scopeBirths[len(l.scopeBirths)-1] {
+		if history.outsideCall(l) {
 			l.keepLocal(id)
 		}
 	}
