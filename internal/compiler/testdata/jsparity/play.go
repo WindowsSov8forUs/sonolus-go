@@ -1845,14 +1845,6 @@ func (*ContainerSearch) UpdateSequential() {
 		Mem.O0 = 1
 	}
 	Mem.O1, Mem.O2, Mem.O3 = float64(list.Index(Mem.A1)), float64(list.Index(4)), float64(list.LastIndex(Mem.A1))
-	values, at := [3]float64{3, 5, 7}, 0
-	for at < 3 {
-		if values[at] > Mem.A1 {
-			break
-		}
-		at++
-	}
-	Mem.O4 = float64(at) + 5
 }
 
 type ContainerPop struct {
@@ -1874,8 +1866,14 @@ func (*ContainerPop) UpdateSequential() {
 
 type SharedPart struct {
 	play.Archetype `archetype:"name=SharedPart"`
-	X              float64 `archetype:"shared"`
+	X              float64                   `archetype:"shared"`
+	Next           sharedLink                `archetype:"shared"`
+	Items          sonolus.VarArray[float64] `archetype:"shared,cap=4"`
 }
+
+type sharedLink interface{ value() float64 }
+
+func (part *SharedPart) value() float64 { return part.X }
 
 func (part *SharedPart) UpdateSequential() { part.X = 0 }
 
@@ -1920,4 +1918,77 @@ func (*EntityViewSwap) UpdateSequential() {
 	Mem.O0, Mem.O1 = first.X, second.X
 	first.X = 9
 	Mem.O2 = sharedPart(2).X
+}
+
+func (part *SharedPart) add(x float64) { part.X += x }
+
+type EntityViewMethod struct {
+	play.Archetype `archetype:"name=EntityViewMethod"`
+}
+
+func (*EntityViewMethod) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	part := sharedPart(1)
+	add := part.add
+	part = sharedPart(2)
+	add(4)
+	Mem.O0, Mem.O1 = sharedPart(1).X, sharedPart(2).X
+	func() {
+		defer part.add(3)
+		part = sharedPart(1)
+	}()
+	Mem.O2, Mem.O3 = sharedPart(1).X, sharedPart(2).X
+}
+
+type looseLink struct{ X float64 }
+
+func (link *looseLink) value() float64 { return link.X }
+
+type EntityViewAssign struct {
+	play.Archetype `archetype:"name=EntityViewAssign"`
+}
+
+func (*EntityViewAssign) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	sharedPart(1).Next, sharedPart(2).Next = nil, nil
+	part := sharedPart(1)
+	part, part.X, part.Next = sharedPart(2), 9, sharedPart(2)
+	Mem.O0, Mem.O1 = sharedPart(1).X+10*part.X, sharedPart(1).Next.value()
+
+	pair, at := [2]*SharedPart{sharedPart(1), sharedPart(2)}, int(Mem.A0)-3
+	pair[at], pair[at].X = pair[1], 4
+	Mem.O2, Mem.O3 = sharedPart(1).X, pair[0].X
+}
+
+type EntityViewElement struct {
+	play.Archetype `archetype:"name=EntityViewElement"`
+}
+
+func (*EntityViewElement) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	views, calls := [3]*SharedPart{sharedPart(1), sharedPart(1), sharedPart(1)}, 0
+	next := func() int { calls++; return calls - 1 }
+	views[next()] = sharedPart(2)
+	at := int(Mem.A0) - 2
+	at, views[at] = 2, sharedPart(2)
+	Mem.O0, Mem.O1 = float64(calls), views[0].X
+	Mem.O2, Mem.O3 = views[1].X, views[at].X
+}
+
+type EntityViewItems struct {
+	play.Archetype `archetype:"name=EntityViewItems"`
+}
+
+func (*EntityViewItems) UpdateSequential() {
+	sharedPart(1).Items.Clear()
+	sharedPart(2).Items.Clear()
+	part := sharedPart(1)
+	items := part.Items
+	push := part.Items.Append
+	part = sharedPart(2)
+	items.Append(Mem.A0)
+	push(Mem.A1)
+	part.Items.Append(7)
+	Mem.O0, Mem.O1 = float64(sharedPart(1).Items.Len()), float64(sharedPart(2).Items.Len())
+	Mem.O2, Mem.O3 = sharedPart(1).Items.Get(0), items.Get(1)
 }

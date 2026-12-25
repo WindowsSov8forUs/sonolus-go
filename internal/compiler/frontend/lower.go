@@ -2117,15 +2117,24 @@ func callableInstance(pkg *packages.Package, expression ast.Expr) (types.Instanc
 }
 
 func (l *lowerer) containsEntityView(t types.Type) bool {
+	return containsType(t, func(part types.Type) bool {
+		_, pointer := part.(*types.Pointer)
+		_, exists := l.entityBinding(part)
+		return pointer && exists
+	})
+}
+
+// containsType reports whether matches returns true for t or a type inside its
+// arrays and structs.
+func containsType(t types.Type, matches func(types.Type) bool) bool {
 	var inspect func(types.Type, map[types.Type]bool) bool
 	inspect = func(value types.Type, visiting map[types.Type]bool) bool {
 		if value == nil {
 			return false
 		}
 		value = types.Unalias(value)
-		if _, pointer := value.(*types.Pointer); pointer {
-			_, exists := l.entityBinding(value)
-			return exists
+		if matches(value) {
+			return true
 		}
 		if visiting[value] {
 			return false
@@ -3534,7 +3543,7 @@ func (l *lowerer) addressPointerLoad(load *pointerLoad, pointerType types.Type, 
 			continue
 		}
 		if places, ok := l.pointerLoadPlaces(load, target, node); ok {
-			alternatives[index] = l.freezePlaces(places, node)
+			alternatives[index] = l.freezePlaces(places, l.readsIndexCell, node)
 		}
 	}
 	return lowerValue{
@@ -5299,6 +5308,8 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				} else {
 					receiverValue = l.copyPointerValue("bound.pointer", receiverValue, selector)
 				}
+			} else if receiverValue.entity != nil {
+				receiverValue = l.allocEntityView("bound.entity", receiverValue, selector)
 			}
 			if symbol, exists := catalog.LookupObject(fn); exists {
 				return l.catalogCallable(symbol, &receiverValue), true
@@ -6316,6 +6327,11 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 		l.errorAt(node, "EntityRef.Get field %s.%s has unsupported storage %q", reference.entity.binding.declaration.Name, declaration.GoName, declaration.Storage)
 		return zeroValue(declaration.Type)
 	}
+	if declaration.ContainerKind != "" {
+		// A container value keeps this address, so it must not follow a view that is
+		// assigned again.
+		reference = l.allocEntityView("container.entity", reference, node)
+	}
 	value := lowerValue{type_: declaration.Type, slots: make([]ir.Expr, declaration.Size), places: make([]ir.Place, declaration.Size), entityField: true}
 	for offset := 0; offset < declaration.Size; offset++ {
 		place := l.memory(storage, reference.slots[0], 32, declaration.Offset+offset, read, write, node)
@@ -6703,10 +6719,16 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 }
 
 // elementHasDescriptor reports whether a container key or element of type t has
-// a pointer, interface, or container. Container slots cannot hold these. Views
-// from EntityRef.Get are entity indexes, so they are fine.
+// a pointer, interface, container, or function. Container slots cannot hold these.
+// Views from EntityRef.Get are entity indexes, so they are fine.
 func (l *lowerer) elementHasDescriptor(t types.Type) bool {
-	return t != nil && l.containsAggregateDescriptor(types.NewArray(t, 1))
+	return t != nil && (l.containsAggregateDescriptor(types.NewArray(t, 1)) || containsType(t, isFunctionType))
+}
+
+// holdsDescriptors reports whether the constructor of c has reported its key or
+// element type. Calls of its methods then add no errors.
+func (l *lowerer) holdsDescriptors(c *containerValue) bool {
+	return l.elementHasDescriptor(c.key) || l.elementHasDescriptor(c.element)
 }
 
 func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerValue) lowerValue {
@@ -6729,7 +6751,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		}
 		for _, held := range []types.Type{key, element} {
 			if l.elementHasDescriptor(held) {
-				l.errorAt(n, "container element type %s has a pointer, interface, or container; store values, an array index, or an EntityRef instead", held)
+				l.errorAt(n, "container element type %s has a pointer, interface, container, or function; store values, an array index, or an EntityRef instead", held)
 			}
 		}
 		keySize := 0
@@ -6754,6 +6776,9 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	}
 	if len(args) != 0 && args[0].container == nil && args[0].containerVariant != nil {
 		receiver := args[0]
+		if made := receiver.containerVariant.alternatives; len(made) != 0 && l.holdsDescriptors(made[0].container) {
+			return l.zeroRuntimeValue(l.pkg.TypesInfo.TypeOf(n))
+		}
 		return l.dispatchContainerValue(n, receiver, func(alternative lowerValue) lowerValue {
 			direct := append([]lowerValue(nil), args...)
 			direct[0] = alternative
@@ -6765,8 +6790,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		return lowerValue{}
 	}
 	receiver, c := args[0], args[0].container
-	if l.elementHasDescriptor(c.key) || l.elementHasDescriptor(c.element) {
-		// The constructor has reported it.
+	if l.holdsDescriptors(c) {
 		return l.zeroRuntimeValue(l.pkg.TypesInfo.TypeOf(n))
 	}
 	size := receiver.slots[0]
@@ -11071,7 +11095,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if values[i].entity != nil {
 			identifier, ok := lhs.(*ast.Ident)
 			if !ok {
-				destination := l.operand(lhs)
+				destination := destinations[i]
 				if destination.entity == nil || destination.entity.binding.declaration != values[i].entity.binding.declaration {
 					l.errorAt(lhs, "EntityRef.Get view storage must keep one static archetype target")
 					continue

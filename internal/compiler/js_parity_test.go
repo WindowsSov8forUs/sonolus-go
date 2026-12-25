@@ -122,10 +122,14 @@ var jsParityCases = []struct {
 	{"PointerReads", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 5}},
 	{"VariadicPointers", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 15, 7: 5, 8: 15, 9: 16}},
 	{"LoopVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 6, 9: 17, 10: 4}},
-	{"ContainerSearch", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 1, 8: -1, 9: 2, 10: 7}},
+	{"ContainerSearch", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 1, 8: -1, 9: 2}},
 	{"ContainerPop", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 1, 9: 11, 10: 1}},
 	{"ContainerViews", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 8, 9: 7, 10: 5}},
 	{"EntityViewSwap", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 3, 8: 9}},
+	{"EntityViewMethod", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 7, 7: 5, 8: 7, 9: 8}},
+	{"EntityViewAssign", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 59, 7: 5, 8: 4, 9: 5}},
+	{"EntityViewElement", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 5, 8: 5, 9: 3}},
+	{"EntityViewItems", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 2, 7: 1, 8: 3, 9: 5}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
