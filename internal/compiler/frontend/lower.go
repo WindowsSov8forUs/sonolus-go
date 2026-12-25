@@ -6318,6 +6318,11 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 		l.errorAt(node, "EntityRef.Get field %s.%s has unsupported storage %q", reference.entity.binding.declaration.Name, declaration.GoName, declaration.Storage)
 		return zeroValue(declaration.Type)
 	}
+	if declaration.ContainerKind != "" {
+		// A container value keeps this address, so it must not follow a view that is
+		// assigned again.
+		reference = l.allocEntityView("container.entity", reference, node)
+	}
 	value := lowerValue{type_: declaration.Type, slots: make([]ir.Expr, declaration.Size), places: make([]ir.Place, declaration.Size), entityField: true}
 	for offset := 0; offset < declaration.Size; offset++ {
 		place := l.memory(storage, reference.slots[0], 32, declaration.Offset+offset, read, write, node)

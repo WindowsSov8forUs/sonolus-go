@@ -1874,8 +1874,9 @@ func (*ContainerPop) UpdateSequential() {
 
 type SharedPart struct {
 	play.Archetype `archetype:"name=SharedPart"`
-	X              float64    `archetype:"shared"`
-	Next           sharedLink `archetype:"shared"`
+	X              float64                   `archetype:"shared"`
+	Next           sharedLink                `archetype:"shared"`
+	Items          sonolus.VarArray[float64] `archetype:"shared,cap=4"`
 }
 
 type sharedLink interface{ value() float64 }
@@ -1965,4 +1966,22 @@ func (*EntityViewAssign) UpdateSequential() {
 	pair, at := [2]*SharedPart{sharedPart(1), sharedPart(2)}, int(Mem.A0)-3
 	pair[at], pair[at].X = pair[1], 4
 	Mem.O2, Mem.O3 = sharedPart(1).X, pair[0].X
+}
+
+type EntityViewItems struct {
+	play.Archetype `archetype:"name=EntityViewItems"`
+}
+
+func (*EntityViewItems) UpdateSequential() {
+	sharedPart(1).Items.Clear()
+	sharedPart(2).Items.Clear()
+	part := sharedPart(1)
+	items := part.Items
+	push := part.Items.Append
+	part = sharedPart(2)
+	items.Append(Mem.A0)
+	push(Mem.A1)
+	part.Items.Append(7)
+	Mem.O0, Mem.O1 = float64(sharedPart(1).Items.Len()), float64(sharedPart(2).Items.Len())
+	Mem.O2, Mem.O3 = sharedPart(1).Items.Get(0), items.Get(1)
 }
