@@ -2236,3 +2236,111 @@ outer:
 done:
 	Mem.O3 = sum
 }
+
+func half[T int | float64](x T) float64 { return float64(x / 2) }
+
+type ratio[T int | float64] struct{ Top, Bottom T }
+
+func (r ratio[T]) whole() T { return r.Top / r.Bottom }
+
+type GenericDivision struct {
+	play.Archetype `archetype:"name=GenericDivision"`
+}
+
+// An integer division truncates in generic code too, also when both operands are
+// constants.
+func (g *GenericDivision) UpdateSequential() {
+	Mem.O0 = half(7)
+	Mem.O1 = half(7.0)
+	Mem.O2 = float64(ratio[int]{-7, 2}.whole())
+	table := [4]float64{Mem.A0, Mem.A1, 2, 1}
+	Mem.O3 = table[ratio[int]{3, 2}.whole()]
+	Mem.O4 = ratio[float64]{3, 2}.whole()
+}
+
+type backlog struct {
+	Size  float64
+	Items sonolus.VarArray[float64]
+}
+
+func grow(b backlog) backlog {
+	b.Size++
+	return b
+}
+
+type UnsetTargets struct {
+	play.Archetype `archetype:"name=UnsetTargets"`
+}
+
+// A container field or a function variable without a value can be copied.
+func (u *UnsetTargets) UpdateSequential() {
+	first := backlog{Size: Mem.A0}
+	second := grow(first)
+	Mem.O0 = second.Size
+	second.Items = sonolus.NewVarArray[float64](2)
+	second.Items.Append(Mem.A1)
+	first = second
+	Mem.O1 = first.Items.Get(0)
+	var picked backlog
+	chosen := &picked
+	if Mem.A0 > 2 {
+		chosen = &first
+	}
+	Mem.O2 = grow(*chosen).Size
+	var scale func(float64) float64
+	if Mem.A0 > 10 {
+		scale = func(x float64) float64 { return x * 2 }
+	}
+	kept := scale
+	Mem.O3 = 7
+	if Mem.A0 > 10 {
+		Mem.O3 = kept(Mem.A1)
+	}
+	Mem.O4 = 8
+}
+
+type figure interface{ area() float64 }
+
+type square struct{ Side float64 }
+
+func (s *square) area() float64 { return s.Side * s.Side }
+
+type strip struct{ Long, Wide float64 }
+
+func (s *strip) area() float64 { return s.Long * s.Wide }
+
+func figureOf(size float64) (result figure) {
+	result = &square{size}
+	if size > 4 {
+		return
+	}
+	defer func() { result = &strip{size, 10} }()
+	return result
+}
+
+func scaleOf(size float64) (scale func(float64) float64) {
+	scale = func(x float64) float64 { return x + size }
+	defer func() {
+		if size > 4 {
+			scale = func(x float64) float64 { return x * 10 }
+		}
+	}()
+	return scale
+}
+
+type NamedResults struct {
+	play.Archetype `archetype:"name=NamedResults"`
+}
+
+// The name of an interface or function result is the result itself.
+func (n *NamedResults) UpdateSequential() {
+	Mem.O0 = figureOf(Mem.A0).area()
+	Mem.O1 = figureOf(Mem.A1).area()
+	Mem.O2 = scaleOf(Mem.A0)(1)
+	Mem.O3 = scaleOf(Mem.A1)(1)
+	last := func() (result figure) {
+		defer func() { result = &strip{Mem.A1, 2} }()
+		return &square{Mem.A0}
+	}
+	Mem.O4 = last().area()
+}
