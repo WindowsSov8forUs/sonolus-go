@@ -2523,6 +2523,8 @@ func swing(size float64) float64 {
 	return near.X + far.Y
 }
 
+type backed struct{ Part *paired }
+
 type LoopFunctions struct {
 	play.Archetype `archetype:"name=LoopFunctions"`
 }
@@ -2579,4 +2581,31 @@ func (l *LoopFunctions) UpdateSequential() {
 		done = done || hit
 	}
 	Mem.O2 = (found.X*10+found.Y)*10000 + reads*100 + doubles
+	// Every pass stores the pointer again, although not what it leads to first.
+	kept := &backed{Part: &paired{}}
+	for i := 0; i < 2; i++ {
+		current := &backed{Part: &paired{Mem.A0, 1}}
+		kept = current
+		current.Part = &paired{Mem.A0 + float64(i), Mem.A1}
+	}
+	Mem.O3 = kept.Part.X*10 + kept.Part.Y
+	// What an earlier pass stored can no longer be reached once the pointer is new.
+	sums := 0.0
+	for i := range 3 {
+		before, after := paired{Mem.A0 + float64(i), 1}, paired{Mem.A1 + float64(i), 2}
+		latest := &backed{Part: &before}
+		if i != 1 {
+			for range 2 {
+				latest = &backed{Part: &after}
+			}
+		}
+		sums = sums*10 + latest.Part.X
+		if i == 1 {
+			for range 2 {
+				latest = &backed{Part: &after}
+			}
+		}
+		sums = sums*10 + latest.Part.Y
+	}
+	Mem.O4 = sums
 }

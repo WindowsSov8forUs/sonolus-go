@@ -141,4 +141,71 @@ func (slide *Slide) UpdateParallel() {
 	slide.Value = *kept
 }
 
+func pairOf(first, second float64) sonolus.VarArray[float64] {
+	pair := sonolus.NewVarArray[float64](2)
+	pair.Append(first)
+	pair.Append(second)
+	return pair
+}
+
+func last(parts ...*part) func() float64 {
+	return func() float64 { return parts[len(parts)-1].X }
+}
+
+type Tap struct {
+	play.Archetype `archetype:"name=Tap"`
+	Value          float64 `archetype:"memory"`
+}
+
+// The variable written again is also found behind another one that only the pass
+// storing it has written: the receiver of a method value,
+func (tap *Tap) Preprocess() {
+	read := func(int) float64 { return 0 }
+	for i := range 3 {
+		current := pairOf(tap.Value+float64(i), 1)
+		if i == 0 {
+			read = current.Get
+		}
+	}
+	tap.Value = read(0)
+}
+
+// a variadic parameter,
+func (tap *Tap) Initialize() {
+	read := func() float64 { return 0 }
+	for i := range 3 {
+		current := part{tap.Value + float64(i)}
+		if i == 0 {
+			read = last(&current)
+		}
+	}
+	tap.Value = read()
+}
+
+// a captured pointer,
+func (tap *Tap) UpdateSequential() {
+	read := func() float64 { return 0 }
+	for i := range 3 {
+		current := part{tap.Value + float64(i)}
+		if i == 0 {
+			nearest := &current
+			read = func() float64 { return nearest.X }
+		}
+	}
+	tap.Value = read()
+}
+
+// and a field.
+func (tap *Tap) UpdateParallel() {
+	first := part{}
+	best := &linked{Head: &first}
+	for i := range 3 {
+		current := part{tap.Value + float64(i)}
+		if i == 0 {
+			best = &linked{Head: &current}
+		}
+	}
+	tap.Value = best.Head.X
+}
+
 func main() {}

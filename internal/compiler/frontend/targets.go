@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"math"
 	"math/bits"
 	"reflect"
@@ -54,7 +55,7 @@ type targetUse struct {
 type targetAdd struct {
 	history *targetHistory
 	index   int
-	locals  func() map[int]bool
+	value   any
 	remove  func(int)
 }
 
@@ -100,7 +101,7 @@ func (l *lowerer) newTargetHistory(tag lowerValue) *targetHistory {
 
 // targets returns the alternatives a dispatch has to cover.
 func (variant *finiteVariant[T]) targets(l *lowerer, node ast.Node) []T {
-	if history := variant.history; history != nil && (history.perPass || l.outlives(history)) {
+	if history := variant.history; history != nil && (history.perPass || len(l.regions) != 0) {
 		l.targetUses = append(l.targetUses, targetUse{history: history, seen: len(variant.alternatives), at: l.here(), node: node, pkg: l.pkg, calls: append([]inlineCallSite(nil), l.inlineCalls...)})
 	}
 	return variant.alternatives
@@ -114,19 +115,12 @@ func (variant *finiteVariant[T]) include(l *lowerer, value T, equal func(T, T) b
 		return index, ok
 	}
 	history.size = len(variant.alternatives)
-	locals := func() map[int]bool {
-		ids := map[int]bool{}
-		collectTargetLocals(value, ids)
-		return ids
-	}
 	if history.outsideCall(l) {
-		for id := range locals() {
-			l.keepLocal(id)
-		}
-		l.keepTargets(value, history, map[*staticCallable]bool{})
+		l.keepLocals(targetLocals(value))
+		l.keepTargets(value, history)
 	}
 	if len(l.regions) != 0 && history.birth <= l.regions[len(l.regions)-1].birth {
-		l.targetAdds = append(l.targetAdds, targetAdd{history: history, index: index, locals: locals, remove: func(index int) {
+		l.targetAdds = append(l.targetAdds, targetAdd{history: history, index: index, value: value, remove: func(index int) {
 			variant.alternatives = append(variant.alternatives[:index:index], variant.alternatives[index+1:]...)
 			history.size = len(variant.alternatives)
 		}})
@@ -143,77 +137,102 @@ func (l *lowerer) keepLocal(id int) {
 	l.keptLocals[id] = true
 }
 
-// keepTargets keeps the storage that value, a target of the variable owner,
-// refers to, now and after later assignments in the call.
-func (l *lowerer) keepTargets(value any, owner *targetHistory, visited map[*staticCallable]bool) {
+func (l *lowerer) keepLocals(ids map[int]bool) {
+	for id := range ids {
+		l.keepLocal(id)
+	}
+}
+
+// targetWalk follows a value through the variables it refers to.
+type targetWalk struct {
+	// enter reports whether the targets of a variable are wanted as well.
+	enter func(*targetHistory) bool
+	// found receives the locals of each of them. history is nil for a value that
+	// is not a variable.
+	found     func(history *targetHistory, index int, locals map[int]bool)
+	callables map[*staticCallable]bool
+}
+
+func (walk *targetWalk) follow(value any) {
 	switch value := value.(type) {
 	case lowerValue:
 		if value.pointer != nil {
-			value.pointer.keep(l, owner, visited)
+			value.pointer.follow(walk)
 		}
 		if value.aggregatePointer != nil {
-			value.aggregatePointer.keep(l, owner, visited)
+			value.aggregatePointer.follow(walk)
 		}
 		if value.containerVariant != nil {
-			value.containerVariant.keep(l, owner, visited)
+			value.containerVariant.follow(walk)
 		}
 		if value.interface_ != nil {
-			value.interface_.keep(l, owner, visited)
+			value.interface_.follow(walk)
 		}
 		if value.aggregate != nil {
 			for _, field := range value.aggregate.fields {
-				l.keepTargets(field, owner, visited)
+				walk.follow(field)
 			}
 		}
 		if value.callableArray != nil {
 			for _, element := range value.callableArray.elements {
-				l.keepTargets(element, owner, visited)
+				walk.follow(element)
 			}
 		}
 		if value.variadic != nil {
 			for _, argument := range value.variadic.arguments() {
-				l.keepTargets(argument, owner, visited)
+				walk.follow(argument)
 			}
 		}
-		l.keepTargets(value.callable, owner, visited)
+		walk.follow(value.callable)
 	case *staticCallable:
-		if value == nil || visited[value] {
+		if value == nil || walk.callables[value] {
 			return
 		}
-		visited[value] = true
-		value.keep(l, owner, visited)
+		if walk.callables == nil {
+			walk.callables = map[*staticCallable]bool{}
+		}
+		walk.callables[value] = true
+		value.follow(walk)
 		if value.receiver != nil {
-			l.keepTargets(value.receiver.value, owner, visited)
-			l.keepTargets(value.receiver.callable, owner, visited)
+			walk.follow(value.receiver.value)
+			walk.follow(value.receiver.callable)
 		}
 		for _, captured := range value.captures {
-			l.keepTargets(captured, owner, visited)
+			walk.follow(captured)
 		}
 		for _, captured := range value.callables {
-			l.keepTargets(captured, owner, visited)
+			walk.follow(captured)
 		}
 		for _, operand := range value.operands() {
-			l.keepTargets(operand, owner, visited)
+			walk.follow(operand)
 		}
 	}
 }
 
-// keep does the same for a variable that value refers to.
-func (variant *finiteVariant[T]) keep(l *lowerer, owner *targetHistory, visited map[*staticCallable]bool) {
-	if history := variant.history; history != nil {
-		if history.oldest <= owner.oldest {
-			return
-		}
-		history.oldest = owner.oldest
+func (variant *finiteVariant[T]) follow(walk *targetWalk) {
+	if variant.history != nil && !walk.enter(variant.history) {
+		return
 	}
-	for _, target := range variant.alternatives {
-		ids := map[int]bool{}
-		collectTargetLocals(target, ids)
-		for id := range ids {
-			l.keepLocal(id)
-		}
-		l.keepTargets(target, owner, visited)
+	for index, target := range variant.alternatives {
+		walk.found(variant.history, index, targetLocals(target))
+		walk.follow(target)
 	}
+}
+
+// keepTargets keeps the storage that value, a target of the variable owner,
+// refers to, now and after later assignments in the call.
+func (l *lowerer) keepTargets(value any, owner *targetHistory) {
+	walk := &targetWalk{
+		enter: func(history *targetHistory) bool {
+			if history.oldest <= owner.oldest {
+				return false
+			}
+			history.oldest = owner.oldest
+			return true
+		},
+		found: func(_ *targetHistory, _ int, locals map[int]bool) { l.keepLocals(locals) },
+	}
+	walk.follow(value)
 }
 
 // outlives reports whether a variable exists longer than one pass of the loop
@@ -266,18 +285,35 @@ func (l *lowerer) isPassLocal(region *loopRegion, id int) bool {
 }
 
 func (l *lowerer) dependsOnPass(region *loopRegion, add targetAdd) bool {
-	return len(l.passLocals(region, add)) != 0
+	return len(l.passLocals(region, targetLocals(add.value))) != 0
 }
 
-// passLocals returns the variables of a target that every pass declares anew.
-func (l *lowerer) passLocals(region *loopRegion, add targetAdd) map[int]bool {
-	locals := map[int]bool{}
-	for id := range add.locals() {
-		if region.perPass[id] || l.isPassLocal(region, id) {
-			locals[id] = true
+// passLocals returns those locals that every pass declares anew.
+func (l *lowerer) passLocals(region *loopRegion, locals map[int]bool) map[int]bool {
+	maps.DeleteFunc(locals, func(id int, _ bool) bool { return !region.perPass[id] && !l.isPassLocal(region, id) })
+	return locals
+}
+
+// recordPassTargets remembers what checkPassTargets has to look at: the targets
+// added in a loop, and those of the variables of a pass they lead to, which a
+// later pass can use as well.
+func (l *lowerer) recordPassTargets(region *loopRegion) {
+	record := func(history *targetHistory, index int, locals map[int]bool) {
+		if locals = l.passLocals(region, locals); history != nil && len(locals) != 0 {
+			history.perPass = true
+			l.passTargets = append(l.passTargets, passTarget{history: history, index: index, locals: locals})
 		}
 	}
-	return locals
+	entered := map[*targetHistory]bool{}
+	walk := &targetWalk{found: record, enter: func(history *targetHistory) bool {
+		first := history.birth > region.birth && !entered[history]
+		entered[history] = true
+		return first
+	}}
+	for _, add := range l.targetAdds {
+		record(add.history, add.index, targetLocals(add.value))
+		walk.follow(add.value)
+	}
 }
 
 // settle lowers a loop until every dispatch in it knows all targets that can
@@ -320,11 +356,7 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 			outer.reused = append(outer.reused, region.reused...)
 			return
 		}
-		for _, add := range l.targetAdds {
-			if locals := l.passLocals(region, add); len(locals) != 0 {
-				l.passTargets = append(l.passTargets, passTarget{history: add.history, index: add.index, locals: locals})
-			}
-		}
+		l.recordPassTargets(region)
 		l.targetUses = slices.DeleteFunc(l.targetUses, func(use targetUse) bool { return !use.history.perPass })
 		l.targetAdds, l.bindingChanges = nil, nil
 	}()
@@ -392,7 +424,7 @@ func (l *lowerer) missedTarget(region *loopRegion) (missedUse targetUse, stale, 
 			var locals map[int]bool
 			for _, add := range l.targetAdds[region.adds:] {
 				if add.history == use.history && add.index == index {
-					locals = l.passLocals(region, add)
+					locals = l.passLocals(region, targetLocals(add.value))
 				}
 			}
 			if len(locals) != 0 {
@@ -1021,6 +1053,12 @@ func (l *lowerer) stmts(stmts []ast.Stmt) {
 		})
 		index = end
 	}
+}
+
+func targetLocals(value any) map[int]bool {
+	ids := map[int]bool{}
+	collectTargetLocals(value, ids)
+	return ids
 }
 
 func collectTargetLocals(value any, ids map[int]bool) {
