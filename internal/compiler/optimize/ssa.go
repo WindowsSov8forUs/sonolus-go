@@ -17,14 +17,14 @@ func (ToSSA) Run(context Context, function *ir.Function) error {
 	if function.Allocated {
 		return fmt.Errorf("cannot enter SSA after local allocation")
 	}
-	eligible := eligibleScalarLocals(function)
+	indexed := indexedLocalIDs(function)
 	dom := dominanceFor(context, function)
 	type key struct{ id, offset int }
 	defs := map[key]map[int]bool{}
 	for _, block := range function.Blocks {
 		for _, instruction := range block.Instructions {
 			if store, ok := instruction.(ir.Store); ok {
-				if p, ok := store.Place.(ir.LocalPlace); ok && eligible[p.ID] {
+				if p, ok := store.Place.(ir.LocalPlace); ok && !indexed[p.ID] {
 					k := key{p.ID, p.Offset}
 					if defs[k] == nil {
 						defs[k] = map[int]bool{}
@@ -82,7 +82,7 @@ func (ToSSA) Run(context Context, function *ir.Function) error {
 	renameExpr = func(expr ir.Expr) ir.Expr {
 		switch v := expr.(type) {
 		case ir.Load:
-			if p, ok := v.Place.(ir.LocalPlace); ok && eligible[p.ID] {
+			if p, ok := v.Place.(ir.LocalPlace); ok && !indexed[p.ID] {
 				s := stacks[key{p.ID, p.Offset}]
 				if len(s) > 0 {
 					v.Place = s[len(s)-1]
@@ -116,7 +116,7 @@ func (ToSSA) Run(context Context, function *ir.Function) error {
 			case ir.Store:
 				v.Value = renameExpr(v.Value)
 				v.Place = rewritePlace(v.Place, renameExpr)
-				if p, ok := v.Place.(ir.LocalPlace); ok && eligible[p.ID] {
+				if p, ok := v.Place.(ir.LocalPlace); ok && !indexed[p.ID] {
 					k := key{p.ID, p.Offset}
 					ssa := newValue(k)
 					v.Place = ssa
@@ -176,46 +176,6 @@ func (ToSSA) Run(context Context, function *ir.Function) error {
 		}
 	}
 	return nil
-}
-
-func eligibleScalarLocals(function *ir.Function) map[int]bool {
-	result := map[int]bool{}
-	for id := range function.Locals {
-		result[id] = true
-	}
-	var inspectPlace func(ir.Place)
-	inspectPlace = func(place ir.Place) {
-		switch p := place.(type) {
-		case ir.IndexedLocalPlace:
-			delete(result, p.ID)
-			inspectExprPlaces(p.Index, inspectPlace)
-		case ir.MemoryPlace:
-			inspectExprPlaces(p.Index, inspectPlace)
-		}
-	}
-	for _, b := range function.Blocks {
-		for _, in := range b.Instructions {
-			switch v := in.(type) {
-			case ir.Store:
-				inspectPlace(v.Place)
-				inspectExprPlaces(v.Value, inspectPlace)
-			case ir.Eval:
-				inspectExprPlaces(v.Value, inspectPlace)
-			}
-		}
-		visitTerminator(b.Terminator, func(value ir.Expr) { inspectExprPlaces(value, inspectPlace) })
-	}
-	return result
-}
-func inspectExprPlaces(expr ir.Expr, fn func(ir.Place)) {
-	switch v := expr.(type) {
-	case ir.Load:
-		fn(v.Place)
-	case ir.RuntimeCall:
-		for _, a := range v.Args {
-			inspectExprPlaces(a, fn)
-		}
-	}
 }
 
 type FromSSA struct{}
