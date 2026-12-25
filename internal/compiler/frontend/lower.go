@@ -9310,6 +9310,7 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 			l.errorAt(call, "range-over-func cannot yield callable values")
 			continue
 		}
+		// Unlike a loop over an array, Go assigns these one after the other.
 		l.assignRangeValue(target, statement.Tok, args[i].value)
 	}
 	result := l.alloc("range.yield", types.Typ[types.Bool])
@@ -11287,6 +11288,15 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	if pointer, ok := types.Unalias(collection.type_).(*types.Pointer); ok {
 		if array, arrayOK := types.Unalias(pointer.Elem()).Underlying().(*types.Array); arrayOK {
 			pointerArray = array
+			if !blankExpr(n.Value) {
+				// The pointer is read once, the array in every pass.
+				switch {
+				case collection.pointer != nil || collection.persistentPointer != nil:
+					collection = l.copyPointerValue("range.pointer", collection, n.X)
+				case collection.aggregatePointer != nil:
+					collection = l.copyAggregatePointerValue("range.pointer", collection, n.X)
+				}
+			}
 			pointerCollection = collection
 		}
 	}
@@ -11434,12 +11444,11 @@ func (l *lowerer) unrolledRange(n *ast.RangeStmt, label string, collection lower
 		errs, next := len(l.errs), l.newBlock()
 		index := scalarValue(ir.Const{Value: float64(position)}, types.Typ[types.Int])
 		restoreLabel := l.pushLabel(label, exit, next)
-		if !blankExpr(n.Key) {
-			l.assignRangeValue(n.Key, n.Tok, index)
-		}
+		targets, values := []ast.Expr{n.Key}, []lowerValue{index}
 		if !blankExpr(n.Value) {
-			l.assignRangeValue(n.Value, n.Tok, l.element(element, collection, index))
+			targets, values = append(targets, n.Value), append(values, l.element(element, collection, index))
 		}
+		l.assignRangeValues(targets, n.Tok, values)
 		if position != 0 {
 			l.renewGotoTargets(n.Body)
 		}
@@ -11488,9 +11497,7 @@ func (l *lowerer) collectionLoop(n *ast.RangeStmt, label string, collection, poi
 	condition := ir.RuntimeCall{Function: resource.RuntimeFunctionLess, Args: []ir.Expr{index.slots[0], length}, Result: irTypeOf(types.Typ[types.Bool]), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}
 	_ = l.builder.BranchWithKind(condition, body, exit, ir.BranchLoop)
 	l.setCurrent(body)
-	if !blankExpr(n.Key) {
-		l.assignRangeValue(n.Key, n.Tok, index)
-	}
+	targets, values := []ast.Expr{n.Key}, []lowerValue{index}
 	if !blankExpr(n.Value) {
 		size := l.runtimeTypeOf(types.NewArray(elementType, 1)).Slots
 		var element lowerValue
@@ -11503,7 +11510,7 @@ func (l *lowerer) collectionLoop(n *ast.RangeStmt, label string, collection, poi
 		} else if collection.variadic != nil && arrayLength == 0 {
 			element = zeroValue(elementType)
 		} else if pointerArray != nil {
-			element = l.loadPointerIndex(&pointerLoad{pointer: pointerCollection.pointer, pointee: pointerArray}, pointerArray, index, n)
+			element = l.attachLevelGlobalAggregate(l.element(&ast.IndexExpr{X: n.X, Index: n.X}, pointerCollection, index), n)
 		} else if size == 0 {
 			element = l.zeroRuntimeValue(elementType)
 		} else if collection.container != nil {
@@ -11543,8 +11550,9 @@ func (l *lowerer) collectionLoop(n *ast.RangeStmt, label string, collection, poi
 				return
 			}
 		}
-		l.assignRangeValue(n.Value, n.Tok, element)
+		targets, values = append(targets, n.Value), append(values, element)
 	}
+	l.assignRangeValues(targets, n.Tok, values)
 	l.breaks = append(l.breaks, exit)
 	l.continues = append(l.continues, post)
 	l.dynamic(func() { l.stmts(n.Body.List) })
@@ -11578,9 +11586,7 @@ func (l *lowerer) integerLoop(n *ast.RangeStmt, length lowerValue, label string)
 	condition := ir.RuntimeCall{Function: resource.RuntimeFunctionLess, Args: []ir.Expr{index.slots[0], length.slots[0]}, Result: irTypeOf(types.Typ[types.Bool]), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}
 	_ = l.builder.BranchWithKind(condition, body, exit, ir.BranchLoop)
 	l.setCurrent(body)
-	if !blankExpr(n.Key) {
-		l.assignRangeValue(n.Key, n.Tok, index)
-	}
+	l.assignRangeValues([]ast.Expr{n.Key}, n.Tok, []lowerValue{index})
 	l.breaks = append(l.breaks, exit)
 	l.continues = append(l.continues, post)
 	l.dynamic(func() { l.stmts(n.Body.List) })
@@ -11599,16 +11605,39 @@ func blankExpr(expr ast.Expr) bool {
 	return expr == nil || (ok && identifier.Name == "_")
 }
 
+// assignRangeValues assigns the values of one pass. Like an assignment, it evaluates
+// all targets before it writes the first one.
+func (l *lowerer) assignRangeValues(targets []ast.Expr, op token.Token, values []lowerValue) {
+	destinations := make([]lowerValue, len(targets))
+	for i, target := range targets {
+		if op != token.DEFINE && !blankExpr(target) {
+			destinations[i] = l.detachDestination(l.operand(target), targets[:i], destinations[:i], target)
+		}
+	}
+	for i, target := range targets {
+		switch {
+		case blankExpr(target):
+		case op == token.DEFINE:
+			l.assignRangeValue(target, op, values[i])
+		default:
+			l.storeRangeValue(destinations[i], values[i], target)
+		}
+	}
+}
+
+func (l *lowerer) storeRangeValue(destination, value lowerValue, target ast.Expr) {
+	if destination.aggregateLoad != nil {
+		l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
+	} else if destination.aggregate != nil || destination.interface_ != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
+		l.storeDescriptor(destination, value, target)
+	} else {
+		l.store(destination, value, target)
+	}
+}
+
 func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerValue) {
 	if op != token.DEFINE {
-		destination := l.operand(target)
-		if destination.aggregateLoad != nil {
-			l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
-		} else if destination.aggregate != nil || destination.interface_ != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
-			l.storeDescriptor(destination, value, target)
-		} else {
-			l.store(destination, value, target)
-		}
+		l.storeRangeValue(l.operand(target), value, target)
 		return
 	}
 	identifier, ok := target.(*ast.Ident)

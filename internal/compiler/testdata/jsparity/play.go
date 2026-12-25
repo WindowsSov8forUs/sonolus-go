@@ -2056,3 +2056,34 @@ outer:
 	}
 	Mem.O3 = sum
 }
+
+type RangeTargets struct {
+	play.Archetype `archetype:"name=RangeTargets"`
+}
+
+func (*RangeTargets) UpdateSequential() {
+	numbers, others := [3]float64{Mem.A0, Mem.A1, 7}, [3]float64{}
+	var kept [4]float64
+	i := 3
+	for i, kept[i] = range numbers {
+	}
+	Mem.O0 = kept[0]*100 + kept[1]*10 + kept[3]
+	current, sum := &numbers, 0.0
+	for _, value := range current {
+		current, numbers[2] = &others, 1
+		sum = sum*10 + value
+	}
+	Mem.O1 = sum
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	Pointers.Parts = [2]*plainPart{&Pointers.First, &Pointers.Second}
+	for i, part := range &Pointers.Parts {
+		Pointers.Parts[1] = &Pointers.First
+		part.X += float64(i) + 1
+	}
+	Mem.O2, Mem.O3 = Pointers.First.X, Pointers.Second.X
+	Pointers.Owners = [2]ownership{{&Pointers.First, Mem.A0}, {&Pointers.Second, Mem.A1}}
+	owners, at := [3]ownership{}, 2
+	for at, owners[at] = range Pointers.Owners {
+	}
+	Mem.O4 = owners[2].Count
+}
