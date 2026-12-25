@@ -1960,6 +1960,21 @@ func (*EntityViewAssign) UpdateSequential() {
 	Mem.O2, Mem.O3 = sharedPart(1).X, pair[0].X
 }
 
+type EntityViewElement struct {
+	play.Archetype `archetype:"name=EntityViewElement"`
+}
+
+func (*EntityViewElement) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	views, calls := [3]*SharedPart{sharedPart(1), sharedPart(1), sharedPart(1)}, 0
+	next := func() int { calls++; return calls - 1 }
+	views[next()] = sharedPart(2)
+	at := int(Mem.A0) - 2
+	at, views[at] = 2, sharedPart(2)
+	Mem.O0, Mem.O1 = float64(calls), views[0].X
+	Mem.O2, Mem.O3 = views[1].X, views[at].X
+}
+
 type EntityViewItems struct {
 	play.Archetype `archetype:"name=EntityViewItems"`
 }

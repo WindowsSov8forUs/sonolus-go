@@ -11095,7 +11095,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if values[i].entity != nil {
 			identifier, ok := lhs.(*ast.Ident)
 			if !ok {
-				destination := l.operand(lhs)
+				destination := destinations[i]
 				if destination.entity == nil || destination.entity.binding.declaration != values[i].entity.binding.declaration {
 					l.errorAt(lhs, "EntityRef.Get view storage must keep one static archetype target")
 					continue
