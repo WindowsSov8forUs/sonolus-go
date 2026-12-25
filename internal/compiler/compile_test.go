@@ -1447,10 +1447,10 @@ func TestContainerFieldRequiresCapacity(t *testing.T) {
 	}
 }
 
-func TestContainersRejectPointersInterfacesAndContainers(t *testing.T) {
+func TestContainersRejectDescriptors(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidcontainerelement")
-	if err == nil || strings.Count(err.Error(), "container element type") != 7 || strings.Count(err.Error(), "\n") != 6 {
-		t.Fatalf("want 7 errors and no others, got: %v", err)
+	if err == nil || strings.Count(err.Error(), "container element type") != 10 || strings.Count(err.Error(), "\n") != 9 {
+		t.Fatalf("want 10 errors and no others, got: %v", err)
 	}
 }
 

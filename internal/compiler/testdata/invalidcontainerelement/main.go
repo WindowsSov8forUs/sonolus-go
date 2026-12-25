@@ -16,6 +16,11 @@ type link struct {
 	Weight float64
 }
 
+type action struct {
+	Run    func() float64
+	Weight float64
+}
+
 type Note struct {
 	play.Archetype `archetype:"name=Note"`
 	Value          float64 `archetype:"memory"`
@@ -48,6 +53,17 @@ func (note *Note) Initialize() {
 	values := sonolus.NewVarArray[value](2)
 	lists := sonolus.NewVarArray[sonolus.VarArray[float64]](2)
 	note.Value = float64(values.Len() + lists.Len())
+
+	handlers := sonolus.NewVarArray[func() float64](2)
+	handlers.Append(func() float64 { return 7 })
+	note.Value += handlers.Get(0)()
+
+	actions := sonolus.NewArrayMap[float64, action](2)
+	note.Value += actions.Get(1).Weight
+
+	made := newList[func() float64]()
+	made.Append(func() float64 { return 8 })
+	note.Value += made.Get(0)()
 }
 
 func main() {}
