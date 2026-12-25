@@ -4401,182 +4401,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		if base.type_ == nil || index.type_ == nil {
 			return lowerValue{}
 		}
-		if base.variadic != nil && base.variadic.array != nil {
-			base = *base.variadic.array
-		}
-		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
-			base = l.loadAggregatePointer(base, pointer, n)
-		} else if ok && base.persistentPointer != nil {
-			base = l.loadPersistentPointer(base, pointer, n)
-		}
-		if base.aggregate != nil && base.levelGlobal == nil {
-			arrayType := base.type_
-			if pointer, ok := types.Unalias(arrayType).(*types.Pointer); ok {
-				arrayType = pointer.Elem()
-			}
-			array, ok := types.Unalias(arrayType).Underlying().(*types.Array)
-			if !ok {
-				l.errorAt(n, "descriptor aggregate indexing requires an array")
-				return lowerValue{}
-			}
-			constantIndex, constantOK := index.slots[0].(ir.Const)
-			if !constantOK {
-				return l.indexAggregateArray(base, array, index, n, n.Index)
-			}
-			position := int(constantIndex.Value)
-			if float64(position) != constantIndex.Value || position < 0 || position >= len(base.aggregate.fields) {
-				l.errorAt(n.Index, "array index is out of bounds")
-				return zeroValue(array.Elem())
-			}
-			result := base.aggregate.fields[position]
-			if base.aggregateLoad != nil {
-				load := *base.aggregateLoad
-				load.path = append(append([]aggregatePointerPathStep(nil), load.path...), aggregatePointerPathStep{index: position})
-				result.aggregateLoad = &load
-			}
-			return result
-		}
-		if base.variadic != nil {
-			return l.indexVariadic(n, base, index)
-		}
-		if base.callableArray != nil {
-			if len(index.slots) != 1 {
-				l.errorAt(n.Index, "callable array index must be scalar")
-				return lowerValue{}
-			}
-			if constantIndex, constantOK := index.slots[0].(ir.Const); constantOK {
-				position := int(constantIndex.Value)
-				if float64(position) != constantIndex.Value || position < 0 || position >= len(base.callableArray.elements) {
-					l.errorAt(n.Index, "callable array index is out of bounds")
-					return lowerValue{}
-				}
-				return lowerValue{type_: base.callableArray.element, callable: base.callableArray.elements[position]}
-			}
-			index = l.materialize("callable.array.index", index, n.Index)
-			inBounds := l.pure(resource.RuntimeFunctionAnd, n,
-				l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
-				l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(len(base.callableArray.elements))}))
-			l.guard(n, inBounds)
-			return lowerValue{type_: base.callableArray.element, callable: indexedCallableVariant(l, base.callableArray.elements, index, n)}
-		}
-		if base.levelGlobal != nil && len(base.levelGlobal.declaration.Elements) != 0 {
-			array, ok := types.Unalias(base.type_).Underlying().(*types.Array)
-			if !ok || len(index.slots) != 1 {
-				l.errorAt(n, "nested level global array index must be scalar")
-				return lowerValue{}
-			}
-			global := base.levelGlobal
-			if constant, ok := index.slots[0].(ir.Const); ok {
-				position := int(constant.Value)
-				if position < 0 || position >= len(global.declaration.Elements) {
-					l.errorAt(n, "array index is out of bounds")
-					return lowerValue{}
-				}
-				element := global.declaration.Elements[position]
-				baseExpr := global.base
-				if element.RelativeOffset != 0 {
-					baseExpr = l.pure(resource.RuntimeFunctionAdd, n, baseExpr, ir.Const{Value: float64(element.RelativeOffset)})
-				}
-				return l.lowerLevelGlobalValue(n, element, global.storage, baseExpr, global.read, global.write)
-			}
-			index = l.materialize("levelGlobal.index", index, n.Index)
-			inBounds := l.pure(resource.RuntimeFunctionAnd, n,
-				l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
-				l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(array.Len())}))
-			l.guard(n, inBounds)
-			offset := l.pure(resource.RuntimeFunctionMultiply, n, index.slots[0], ir.Const{Value: float64(global.declaration.ElementStride)})
-			baseExpr := l.pure(resource.RuntimeFunctionAdd, n, global.base, offset)
-			return l.lowerLevelGlobalValue(n, global.declaration.Elements[0], global.storage, baseExpr, global.read, global.write)
-		}
-		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
-			if array, isArray := types.Unalias(pointer.Elem()).Underlying().(*types.Array); isArray {
-				if base.pointer != nil {
-					if len(index.slots) != 1 {
-						l.errorAt(n, "array index must be scalar")
-						return zeroValue(array.Elem())
-					}
-					return l.loadPointerIndex(&pointerLoad{pointer: base.pointer, pointee: pointer.Elem()}, array, index, n)
-				} else {
-					base.type_ = pointer.Elem()
-				}
-			}
-		}
-		arr, ok := types.Unalias(base.type_).Underlying().(*types.Array)
-		if !ok || len(index.slots) != 1 {
-			l.errorAt(n, "only array indexing is supported")
-			return lowerValue{}
-		}
-		handleSize := l.runtimeTypeOf(types.NewArray(arr.Elem(), 1)).Slots
-		if base.stream != nil {
-			handleSize = base.stream.width / base.stream.length
-		}
-		if c, ok := index.slots[0].(ir.Const); ok {
-			size := handleSize
-			start := int(c.Value) * size
-			if start < 0 || int(c.Value) >= int(arr.Len()) {
-				l.errorAt(n, "array index is out of bounds")
-				return lowerValue{}
-			}
-			if base.stream != nil {
-				stream := indexedStreamValue(l, n, base.stream, arr.Elem(), ir.Const{Value: float64(start)})
-				return lowerStreamValue(l, n, arr.Elem(), stream)
-			}
-			v := lowerValue{type_: arr.Elem(), slots: base.slots[start : start+size], entityField: base.entityField, stream: base.stream, immutablePackage: base.immutablePackage}
-			if base.places != nil {
-				v.places = base.places[start : start+size]
-			}
-			if base.pointerLoad != nil {
-				v.pointerLoad = base.pointerLoad.part(start, size)
-			}
-			if binding, exists := l.entityBinding(arr.Elem()); exists {
-				v.entity = &entityReferenceValue{binding: binding}
-			}
-			return v
-		}
-		if base.stream != nil {
-			index = l.materialize("stream.index", index, n.Index)
-			inBounds := l.pure(resource.RuntimeFunctionAnd, n,
-				l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
-				l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(arr.Len())}))
-			l.guard(n, inBounds)
-			offset := l.pure(resource.RuntimeFunctionMultiply, n, index.slots[0], ir.Const{Value: float64(handleSize)})
-			stream := indexedStreamValue(l, n, base.stream, arr.Elem(), offset)
-			return lowerStreamValue(l, n, arr.Elem(), stream)
-		}
-		if base.pointerLoad != nil {
-			return l.loadPointerIndex(base.pointerLoad, arr, index, n)
-		}
-		if value, ok := l.indexArithmeticConstantArray(base, arr, index, n); ok {
-			return value
-		}
-		if value, ok := l.indexConstantROMArray(base, arr, index, n); ok {
-			return value
-		}
-		if base.immutablePackage && len(base.places) == 0 {
-			return l.indexImmutablePackageArray(base, arr, index, n)
-		}
-		index = l.materialize("array.index", index, n.Index)
-		immutablePackage := base.immutablePackage
-		if len(base.places) != len(base.slots) || len(base.places) == 0 {
-			base = l.materializeAddressable("array.index", base, n.X)
-		}
-		inBounds := l.pure(resource.RuntimeFunctionAnd, n,
-			l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
-			l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(arr.Len())}))
-		l.guard(n, inBounds)
-		size := l.runtimeTypeOf(types.NewArray(arr.Elem(), 1)).Slots
-		v := lowerValue{type_: arr.Elem(), slots: make([]ir.Expr, size), places: make([]ir.Place, size), entityField: base.entityField, immutablePackage: immutablePackage}
-		for offset := 0; offset < size; offset++ {
-			place := l.dynamicArrayPlace(base.places[0], index.slots[0], int(arr.Len()), size, offset, n)
-			if place == nil {
-				return zeroValue(arr.Elem())
-			}
-			v.places[offset], v.slots[offset] = place, ir.Load{Place: place}
-		}
-		if binding, exists := l.entityBinding(arr.Elem()); exists {
-			v.entity = &entityReferenceValue{binding: binding}
-		}
-		return v
+		return l.element(n, base, index)
 	case *ast.TypeAssertExpr:
 		if n.Type == nil {
 			l.errorAt(n, "type assertions are only valid in a static type switch")
@@ -4599,6 +4424,186 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		return l.call(n)
 	}
 	return zeroValue(l.pkg.TypesInfo.TypeOf(expr))
+}
+
+// element selects an element of an array, a variadic parameter or a stream array.
+func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
+	if base.variadic != nil && base.variadic.array != nil {
+		base = *base.variadic.array
+	}
+	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
+		base = l.loadAggregatePointer(base, pointer, n)
+	} else if ok && base.persistentPointer != nil {
+		base = l.loadPersistentPointer(base, pointer, n)
+	}
+	if base.aggregate != nil && base.levelGlobal == nil {
+		arrayType := base.type_
+		if pointer, ok := types.Unalias(arrayType).(*types.Pointer); ok {
+			arrayType = pointer.Elem()
+		}
+		array, ok := types.Unalias(arrayType).Underlying().(*types.Array)
+		if !ok {
+			l.errorAt(n, "descriptor aggregate indexing requires an array")
+			return lowerValue{}
+		}
+		constantIndex, constantOK := index.slots[0].(ir.Const)
+		if !constantOK {
+			return l.indexAggregateArray(base, array, index, n, n.Index)
+		}
+		position := int(constantIndex.Value)
+		if float64(position) != constantIndex.Value || position < 0 || position >= len(base.aggregate.fields) {
+			l.errorAt(n.Index, "array index is out of bounds")
+			return zeroValue(array.Elem())
+		}
+		result := base.aggregate.fields[position]
+		if base.aggregateLoad != nil {
+			load := *base.aggregateLoad
+			load.path = append(append([]aggregatePointerPathStep(nil), load.path...), aggregatePointerPathStep{index: position})
+			result.aggregateLoad = &load
+		}
+		return result
+	}
+	if base.variadic != nil {
+		return l.indexVariadic(n, base, index)
+	}
+	if base.callableArray != nil {
+		if len(index.slots) != 1 {
+			l.errorAt(n.Index, "callable array index must be scalar")
+			return lowerValue{}
+		}
+		if constantIndex, constantOK := index.slots[0].(ir.Const); constantOK {
+			position := int(constantIndex.Value)
+			if float64(position) != constantIndex.Value || position < 0 || position >= len(base.callableArray.elements) {
+				l.errorAt(n.Index, "callable array index is out of bounds")
+				return lowerValue{}
+			}
+			return lowerValue{type_: base.callableArray.element, callable: base.callableArray.elements[position]}
+		}
+		index = l.materialize("callable.array.index", index, n.Index)
+		inBounds := l.pure(resource.RuntimeFunctionAnd, n,
+			l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
+			l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(len(base.callableArray.elements))}))
+		l.guard(n, inBounds)
+		return lowerValue{type_: base.callableArray.element, callable: indexedCallableVariant(l, base.callableArray.elements, index, n)}
+	}
+	if base.levelGlobal != nil && len(base.levelGlobal.declaration.Elements) != 0 {
+		array, ok := types.Unalias(base.type_).Underlying().(*types.Array)
+		if !ok || len(index.slots) != 1 {
+			l.errorAt(n, "nested level global array index must be scalar")
+			return lowerValue{}
+		}
+		global := base.levelGlobal
+		if constant, ok := index.slots[0].(ir.Const); ok {
+			position := int(constant.Value)
+			if position < 0 || position >= len(global.declaration.Elements) {
+				l.errorAt(n, "array index is out of bounds")
+				return lowerValue{}
+			}
+			element := global.declaration.Elements[position]
+			baseExpr := global.base
+			if element.RelativeOffset != 0 {
+				baseExpr = l.pure(resource.RuntimeFunctionAdd, n, baseExpr, ir.Const{Value: float64(element.RelativeOffset)})
+			}
+			return l.lowerLevelGlobalValue(n, element, global.storage, baseExpr, global.read, global.write)
+		}
+		index = l.materialize("levelGlobal.index", index, n.Index)
+		inBounds := l.pure(resource.RuntimeFunctionAnd, n,
+			l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
+			l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(array.Len())}))
+		l.guard(n, inBounds)
+		offset := l.pure(resource.RuntimeFunctionMultiply, n, index.slots[0], ir.Const{Value: float64(global.declaration.ElementStride)})
+		baseExpr := l.pure(resource.RuntimeFunctionAdd, n, global.base, offset)
+		return l.lowerLevelGlobalValue(n, global.declaration.Elements[0], global.storage, baseExpr, global.read, global.write)
+	}
+	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
+		if array, isArray := types.Unalias(pointer.Elem()).Underlying().(*types.Array); isArray {
+			if base.pointer != nil {
+				if len(index.slots) != 1 {
+					l.errorAt(n, "array index must be scalar")
+					return zeroValue(array.Elem())
+				}
+				return l.loadPointerIndex(&pointerLoad{pointer: base.pointer, pointee: pointer.Elem()}, array, index, n)
+			} else {
+				base.type_ = pointer.Elem()
+			}
+		}
+	}
+	arr, ok := types.Unalias(base.type_).Underlying().(*types.Array)
+	if !ok || len(index.slots) != 1 {
+		l.errorAt(n, "only array indexing is supported")
+		return lowerValue{}
+	}
+	handleSize := l.runtimeTypeOf(types.NewArray(arr.Elem(), 1)).Slots
+	if base.stream != nil {
+		handleSize = base.stream.width / base.stream.length
+	}
+	if c, ok := index.slots[0].(ir.Const); ok {
+		size := handleSize
+		start := int(c.Value) * size
+		if start < 0 || int(c.Value) >= int(arr.Len()) {
+			l.errorAt(n, "array index is out of bounds")
+			return lowerValue{}
+		}
+		if base.stream != nil {
+			stream := indexedStreamValue(l, n, base.stream, arr.Elem(), ir.Const{Value: float64(start)})
+			return lowerStreamValue(l, n, arr.Elem(), stream)
+		}
+		v := lowerValue{type_: arr.Elem(), slots: base.slots[start : start+size], entityField: base.entityField, stream: base.stream, immutablePackage: base.immutablePackage}
+		if base.places != nil {
+			v.places = base.places[start : start+size]
+		}
+		if base.pointerLoad != nil {
+			v.pointerLoad = base.pointerLoad.part(start, size)
+		}
+		if binding, exists := l.entityBinding(arr.Elem()); exists {
+			v.entity = &entityReferenceValue{binding: binding}
+		}
+		return v
+	}
+	if base.stream != nil {
+		index = l.materialize("stream.index", index, n.Index)
+		inBounds := l.pure(resource.RuntimeFunctionAnd, n,
+			l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
+			l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(arr.Len())}))
+		l.guard(n, inBounds)
+		offset := l.pure(resource.RuntimeFunctionMultiply, n, index.slots[0], ir.Const{Value: float64(handleSize)})
+		stream := indexedStreamValue(l, n, base.stream, arr.Elem(), offset)
+		return lowerStreamValue(l, n, arr.Elem(), stream)
+	}
+	if base.pointerLoad != nil {
+		return l.loadPointerIndex(base.pointerLoad, arr, index, n)
+	}
+	if value, ok := l.indexArithmeticConstantArray(base, arr, index, n); ok {
+		return value
+	}
+	if value, ok := l.indexConstantROMArray(base, arr, index, n); ok {
+		return value
+	}
+	if base.immutablePackage && len(base.places) == 0 {
+		return l.indexImmutablePackageArray(base, arr, index, n)
+	}
+	index = l.materialize("array.index", index, n.Index)
+	immutablePackage := base.immutablePackage
+	if len(base.places) != len(base.slots) || len(base.places) == 0 {
+		base = l.materializeAddressable("array.index", base, n.X)
+	}
+	inBounds := l.pure(resource.RuntimeFunctionAnd, n,
+		l.pure(resource.RuntimeFunctionGreaterOr, n, index.slots[0], ir.Const{}),
+		l.pure(resource.RuntimeFunctionLess, n, index.slots[0], ir.Const{Value: float64(arr.Len())}))
+	l.guard(n, inBounds)
+	size := l.runtimeTypeOf(types.NewArray(arr.Elem(), 1)).Slots
+	v := lowerValue{type_: arr.Elem(), slots: make([]ir.Expr, size), places: make([]ir.Place, size), entityField: base.entityField, immutablePackage: immutablePackage}
+	for offset := 0; offset < size; offset++ {
+		place := l.dynamicArrayPlace(base.places[0], index.slots[0], int(arr.Len()), size, offset, n)
+		if place == nil {
+			return zeroValue(arr.Elem())
+		}
+		v.places[offset], v.slots[offset] = place, ir.Load{Place: place}
+	}
+	if binding, exists := l.entityBinding(arr.Elem()); exists {
+		v.entity = &entityReferenceValue{binding: binding}
+	}
+	return v
 }
 
 func (l *lowerer) interfaceAssertion(node ast.Node, value lowerValue, target types.Type, commaOK bool, check assertionCheck) (lowerValue, lowerValue) {
