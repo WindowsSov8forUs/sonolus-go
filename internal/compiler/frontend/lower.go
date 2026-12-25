@@ -10132,166 +10132,159 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 				frame = redirect.owner
 			}
 		}
-		if len(frame.result.multi) != 0 {
-			l.storeMultiHelperReturn(frame, n)
-			l.jump(frame.returnBlock)
-			return
-		}
-		if isFunctionType(frame.result.type_) {
-			if len(n.Results) != 1 {
-				l.errorAt(n, "callable helper return requires exactly one result")
-			} else if callable, ok := l.staticCallable(n.Results[0]); !ok {
-				l.errorAt(n.Results[0], "callable helper return requires a statically known target")
-			} else {
-				l.storeCallableCell(frame.callableResult, callable, n.Results[0])
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if frame.interfaceResult {
-			if len(n.Results) != 1 {
-				l.errorAt(n, "static interface helper return requires exactly one result")
-			} else {
-				frame.result = l.storeInterfaceValue(frame.result, l.expr(n.Results[0]), n.Results[0])
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if frame.result.aggregate != nil {
-			if len(n.Results) == 0 {
-				l.jump(frame.returnBlock)
-				return
-			}
-			if len(n.Results) != 1 {
-				l.errorAt(n, "aggregate helper return requires exactly one result")
-			} else {
-				value := l.expr(n.Results[0])
-				if value.aggregate == nil {
-					l.errorAt(n.Results[0], "aggregate helper must return a local struct with pointer or container fields")
-				} else {
-					l.storeAggregate(frame.result, value, n.Results[0])
-				}
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		for _, result := range n.Results {
-			if isFunctionType(l.pkg.TypesInfo.TypeOf(result)) {
-				l.errorAt(result, "function values cannot be returned from callbacks or helpers")
-				return
-			}
-		}
-		if frame.result.callableArray != nil {
-			if len(n.Results) == 0 {
-				l.jump(frame.returnBlock)
-				return
-			}
-			if len(n.Results) != 1 {
-				l.errorAt(n, "callable array helper return requires exactly one result")
-			} else {
-				value := l.expr(n.Results[0])
-				if value.callableArray == nil {
-					l.errorAt(n.Results[0], "callable array helper return requires a fixed callable array")
-				} else {
-					l.storeCallableArray(frame.result, value, n.Results[0])
-				}
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if frame.result.entity != nil {
-			if len(n.Results) != 1 {
-				l.errorAt(n, "EntityRef.Get view helper return requires exactly one result")
-			} else {
-				value := l.expr(n.Results[0])
-				if value.entity == nil && !value.nilPointer {
-					l.errorAt(n.Results[0], "EntityRef.Get view helper must return an entity view")
-				} else {
-					l.storeEntityView(frame.result, value, n.Results[0])
-				}
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if frame.result.aggregatePointer != nil {
-			if len(n.Results) == 0 {
-				if len(frame.result.aggregatePointer.alternatives) == 0 {
-					l.errorAt(n, "named aggregate pointer result has no address or nil value")
-				}
-			} else if len(n.Results) != 1 {
-				l.errorAt(n, "aggregate pointer helper return requires exactly one result")
-			} else {
-				value := l.expr(n.Results[0])
-				if !isAggregatePointerValue(value) && !value.nilPointer {
-					l.errorAt(n.Results[0], "aggregate pointer helper must return an aggregate address or nil")
-				} else {
-					frame.result = l.mergeAggregatePointerValue(frame.result, value, n.Results[0])
-				}
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if isPointerType(frame.result.type_) {
-			if len(n.Results) == 0 {
-				l.jump(frame.returnBlock)
-				return
-			}
-			if len(n.Results) != 1 {
-				l.errorAt(n, "pointer helper return requires exactly one result")
-			} else {
-				value := l.expr(n.Results[0])
-				if !isStaticPointer(value) {
-					l.errorAt(n.Results[0], "pointer helper must return a statically known address")
-				} else {
-					if len(frame.result.places) == 0 && frame.result.pointer == nil {
-						frame.result = value
-					} else if frame.result.pointer == nil && samePlaces(frame.result.places, value.places) {
-						frame.result = value
-					} else {
-						frame.result = l.mergePointerValue(frame.result, value, n.Results[0])
-					}
-				}
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if isContainerType(frame.result.type_) {
-			if len(n.Results) > 1 {
-				l.errorAt(n, "container helper return requires exactly one result")
-			} else if len(n.Results) == 1 {
-				value := l.expr(n.Results[0])
-				if !isContainerValue(value) {
-					l.errorAt(n.Results[0], "container helper must return a catalog container with static backing storage")
-				} else {
-					frame.result = l.mergeContainerValue(frame.result, value, n.Results[0])
-				}
-			} else if frame.result.container == nil && (frame.result.containerVariant == nil || len(frame.result.containerVariant.alternatives) == 0) {
-				l.errorAt(n, "named container result has no static backing storage")
-			}
-			l.jump(frame.returnBlock)
-			return
-		}
-		if len(n.Results) > 0 {
-			combined := lowerValue{type_: frame.result.type_}
-			for _, result := range n.Results {
-				value := l.expr(result)
-				if value.entity != nil {
-					l.errorAt(result, "EntityRef.Get views cannot escape through helper returns")
-					return
-				}
-				value = l.materialize("return.value", value, result)
-				if value.variadic != nil {
-					l.errorAt(result, "variadic helper parameters cannot escape through return")
-					return
-				}
-				combined.slots = append(combined.slots, value.slots...)
-			}
-			l.store(frame.result, combined, n)
-		}
+		l.storeReturn(frame, n)
 		l.returnJump(frame)
 	case *ast.EmptyStmt:
 	default:
 		l.errorAt(n, "unsupported callback statement %T", n)
+	}
+}
+
+// storeReturn stores the values of a return statement of the function of frame.
+func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
+	if len(frame.result.multi) != 0 {
+		l.storeMultiHelperReturn(frame, n)
+		return
+	}
+	if isFunctionType(frame.result.type_) {
+		if len(n.Results) != 1 {
+			l.errorAt(n, "callable helper return requires exactly one result")
+		} else if callable, ok := l.staticCallable(n.Results[0]); !ok {
+			l.errorAt(n.Results[0], "callable helper return requires a statically known target")
+		} else {
+			l.storeCallableCell(frame.callableResult, callable, n.Results[0])
+		}
+		return
+	}
+	if frame.interfaceResult {
+		if len(n.Results) != 1 {
+			l.errorAt(n, "static interface helper return requires exactly one result")
+		} else {
+			frame.result = l.storeInterfaceValue(frame.result, l.expr(n.Results[0]), n.Results[0])
+		}
+		return
+	}
+	if frame.result.aggregate != nil {
+		if len(n.Results) == 0 {
+			return
+		}
+		if len(n.Results) != 1 {
+			l.errorAt(n, "aggregate helper return requires exactly one result")
+		} else {
+			value := l.expr(n.Results[0])
+			if value.aggregate == nil {
+				l.errorAt(n.Results[0], "aggregate helper must return a local struct with pointer or container fields")
+			} else {
+				l.storeAggregate(frame.result, value, n.Results[0])
+			}
+		}
+		return
+	}
+	for _, result := range n.Results {
+		if isFunctionType(l.pkg.TypesInfo.TypeOf(result)) {
+			l.errorAt(result, "function values cannot be returned from callbacks or helpers")
+			return
+		}
+	}
+	if frame.result.callableArray != nil {
+		if len(n.Results) == 0 {
+			return
+		}
+		if len(n.Results) != 1 {
+			l.errorAt(n, "callable array helper return requires exactly one result")
+		} else {
+			value := l.expr(n.Results[0])
+			if value.callableArray == nil {
+				l.errorAt(n.Results[0], "callable array helper return requires a fixed callable array")
+			} else {
+				l.storeCallableArray(frame.result, value, n.Results[0])
+			}
+		}
+		return
+	}
+	if frame.result.entity != nil {
+		if len(n.Results) != 1 {
+			l.errorAt(n, "EntityRef.Get view helper return requires exactly one result")
+		} else {
+			value := l.expr(n.Results[0])
+			if value.entity == nil && !value.nilPointer {
+				l.errorAt(n.Results[0], "EntityRef.Get view helper must return an entity view")
+			} else {
+				l.storeEntityView(frame.result, value, n.Results[0])
+			}
+		}
+		return
+	}
+	if frame.result.aggregatePointer != nil {
+		if len(n.Results) == 0 {
+			if len(frame.result.aggregatePointer.alternatives) == 0 {
+				l.errorAt(n, "named aggregate pointer result has no address or nil value")
+			}
+		} else if len(n.Results) != 1 {
+			l.errorAt(n, "aggregate pointer helper return requires exactly one result")
+		} else {
+			value := l.expr(n.Results[0])
+			if !isAggregatePointerValue(value) && !value.nilPointer {
+				l.errorAt(n.Results[0], "aggregate pointer helper must return an aggregate address or nil")
+			} else {
+				frame.result = l.mergeAggregatePointerValue(frame.result, value, n.Results[0])
+			}
+		}
+		return
+	}
+	if isPointerType(frame.result.type_) {
+		if len(n.Results) == 0 {
+			return
+		}
+		if len(n.Results) != 1 {
+			l.errorAt(n, "pointer helper return requires exactly one result")
+		} else {
+			value := l.expr(n.Results[0])
+			if !isStaticPointer(value) {
+				l.errorAt(n.Results[0], "pointer helper must return a statically known address")
+			} else {
+				if len(frame.result.places) == 0 && frame.result.pointer == nil {
+					frame.result = value
+				} else if frame.result.pointer == nil && samePlaces(frame.result.places, value.places) {
+					frame.result = value
+				} else {
+					frame.result = l.mergePointerValue(frame.result, value, n.Results[0])
+				}
+			}
+		}
+		return
+	}
+	if isContainerType(frame.result.type_) {
+		if len(n.Results) > 1 {
+			l.errorAt(n, "container helper return requires exactly one result")
+		} else if len(n.Results) == 1 {
+			value := l.expr(n.Results[0])
+			if !isContainerValue(value) {
+				l.errorAt(n.Results[0], "container helper must return a catalog container with static backing storage")
+			} else {
+				frame.result = l.mergeContainerValue(frame.result, value, n.Results[0])
+			}
+		} else if frame.result.container == nil && (frame.result.containerVariant == nil || len(frame.result.containerVariant.alternatives) == 0) {
+			l.errorAt(n, "named container result has no static backing storage")
+		}
+		return
+	}
+	if len(n.Results) > 0 {
+		combined := lowerValue{type_: frame.result.type_}
+		for _, result := range n.Results {
+			value := l.expr(result)
+			if value.entity != nil {
+				l.errorAt(result, "EntityRef.Get views cannot escape through helper returns")
+				return
+			}
+			value = l.materialize("return.value", value, result)
+			if value.variadic != nil {
+				l.errorAt(result, "variadic helper parameters cannot escape through return")
+				return
+			}
+			combined.slots = append(combined.slots, value.slots...)
+		}
+		l.store(frame.result, combined, n)
 	}
 }
 
