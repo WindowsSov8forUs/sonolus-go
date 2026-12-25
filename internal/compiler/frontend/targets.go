@@ -1029,13 +1029,18 @@ func placeIndex(place ir.Place) (ir.Expr, func(ir.Expr) ir.Place) {
 }
 
 func (l *lowerer) readsIndexCell(index ir.Expr) bool {
-	if len(l.indexCells) == 0 {
+	return readsLocal(index, l.indexCells)
+}
+
+// readsLocal reports whether index reads one of locals.
+func readsLocal(index ir.Expr, locals map[int]bool) bool {
+	if len(locals) == 0 {
 		return false
 	}
 	ids := map[int]bool{}
 	collectLocalIDsExpr(index, ids)
 	for id := range ids {
-		if l.indexCells[id] {
+		if locals[id] {
 			return true
 		}
 	}
@@ -1105,14 +1110,14 @@ func (l *lowerer) adoptReceiver(destination, source *staticCallable, node ast.No
 	return &owned
 }
 
-// freezePlaces copies the indexes a pointer variable owns, because the variable
-// can be assigned again while an address derived from it is still in use.
-func (l *lowerer) freezePlaces(places []ir.Place, node ast.Node) []ir.Place {
+// freezePlaces copies the indexes for which moves returns true, because the
+// variables they read can be assigned again while the address is still in use.
+func (l *lowerer) freezePlaces(places []ir.Place, moves func(ir.Expr) bool, node ast.Node) []ir.Place {
 	indexes, rebuild := splitPlaces(places)
 	frozen := false
 	copies := append([]ir.Expr(nil), indexes...)
 	for position, index := range indexes {
-		if !l.readsIndexCell(index) {
+		if !moves(index) {
 			continue
 		}
 		known := 0
@@ -1203,7 +1208,8 @@ func (l *lowerer) detachTargets(name string, value lowerValue, targets []ast.Exp
 	return value
 }
 
-// detachDestination does the same for the pointer a target is written through.
+// detachDestination does the same for the pointer or the entity view a target is
+// written through.
 func (l *lowerer) detachDestination(destination lowerValue, targets []ast.Expr, destinations []lowerValue, node ast.Node) lowerValue {
 	if destination.pointerLoad != nil {
 		load := *destination.pointerLoad
@@ -1215,7 +1221,64 @@ func (l *lowerer) detachDestination(destination lowerValue, targets []ast.Expr, 
 		load.pointer = l.detachTargets("assignment.target", lowerValue{aggregatePointer: load.pointer}, targets, destinations, node).aggregatePointer
 		destination.aggregateLoad = &load
 	}
+	if destination.entityField {
+		return l.detachEntityField(destination, targets, destinations, node)
+	}
 	return destination
+}
+
+func (l *lowerer) detachEntityField(destination lowerValue, targets []ast.Expr, destinations []lowerValue, node ast.Node) lowerValue {
+	written := map[int]bool{}
+	for index, target := range targets {
+		earlier := destinations[index]
+		if identifier, ok := target.(*ast.Ident); ok {
+			earlier, _ = l.lookup(l.pkg.TypesInfo.ObjectOf(identifier))
+		}
+		collectWrittenLocals(earlier, written)
+	}
+	moves := func(index ir.Expr) bool { return readsLocal(index, written) }
+	destination.places = l.freezePlaces(destination.places, moves, node)
+	if destination.interface_ != nil {
+		destination.interface_ = l.freezeInterface(destination.interface_, moves, node)
+	}
+	return destination
+}
+
+// collectWrittenLocals adds the locals an assignment to destination writes.
+func collectWrittenLocals(destination lowerValue, ids map[int]bool) {
+	for _, place := range destination.places {
+		switch place := place.(type) {
+		case ir.LocalPlace:
+			ids[place.ID] = true
+		case ir.IndexedLocalPlace:
+			ids[place.ID] = true
+		}
+	}
+}
+
+// freezeInterface does what freezePlaces does for the tag and the handles of an
+// interface kept in memory.
+func (l *lowerer) freezeInterface(field *interfaceValue, moves func(ir.Expr) bool, node ast.Node) *interfaceValue {
+	frozen := *field
+	frozen.alternatives = slices.Clone(field.alternatives)
+	cells := []*lowerValue{&frozen.rawTag}
+	for index := range frozen.alternatives {
+		payload := &frozen.alternatives[index]
+		if payload.persistentPointer != nil {
+			pointer := *payload.persistentPointer
+			payload.persistentPointer = &pointer
+			payload = &pointer.handle
+		}
+		cells = append(cells, payload)
+	}
+	places := make([]ir.Place, len(cells))
+	for index, cell := range cells {
+		places[index] = cell.places[0]
+	}
+	for index, place := range l.freezePlaces(places, moves, node) {
+		cells[index].places, cells[index].slots = []ir.Place{place}, []ir.Expr{ir.Load{Place: place}}
+	}
+	return &frozen
 }
 
 // changes reports whether an assignment to destination can change a variable for

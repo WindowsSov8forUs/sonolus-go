@@ -1874,8 +1874,13 @@ func (*ContainerPop) UpdateSequential() {
 
 type SharedPart struct {
 	play.Archetype `archetype:"name=SharedPart"`
-	X              float64 `archetype:"shared"`
+	X              float64    `archetype:"shared"`
+	Next           sharedLink `archetype:"shared"`
 }
+
+type sharedLink interface{ value() float64 }
+
+func (part *SharedPart) value() float64 { return part.X }
 
 func (part *SharedPart) UpdateSequential() { part.X = 0 }
 
@@ -1940,4 +1945,24 @@ func (*EntityViewMethod) UpdateSequential() {
 		part = sharedPart(1)
 	}()
 	Mem.O2, Mem.O3 = sharedPart(1).X, sharedPart(2).X
+}
+
+type looseLink struct{ X float64 }
+
+func (link *looseLink) value() float64 { return link.X }
+
+type EntityViewAssign struct {
+	play.Archetype `archetype:"name=EntityViewAssign"`
+}
+
+func (*EntityViewAssign) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X = Mem.A0, Mem.A1
+	sharedPart(1).Next, sharedPart(2).Next = nil, nil
+	part := sharedPart(1)
+	part, part.X, part.Next = sharedPart(2), 9, sharedPart(2)
+	Mem.O0, Mem.O1 = sharedPart(1).X+10*part.X, sharedPart(1).Next.value()
+
+	pair, at := [2]*SharedPart{sharedPart(1), sharedPart(2)}, int(Mem.A0)-3
+	pair[at], pair[at].X = pair[1], 4
+	Mem.O2, Mem.O3 = sharedPart(1).X, pair[0].X
 }

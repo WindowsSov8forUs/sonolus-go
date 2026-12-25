@@ -3534,7 +3534,7 @@ func (l *lowerer) addressPointerLoad(load *pointerLoad, pointerType types.Type, 
 			continue
 		}
 		if places, ok := l.pointerLoadPlaces(load, target, node); ok {
-			alternatives[index] = l.freezePlaces(places, node)
+			alternatives[index] = l.freezePlaces(places, l.readsIndexCell, node)
 		}
 	}
 	return lowerValue{
