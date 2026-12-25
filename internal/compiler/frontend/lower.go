@@ -1246,6 +1246,20 @@ type rangeYield struct {
 	pkg       *packages.Package
 	labels    map[string]labeledTargets
 	callStack map[any]bool
+	// exit is the number, from 1 on, of the way in exits the body took out of the
+	// loop. It has no storage if the iterator then has nothing left to run.
+	exit  lowerValue
+	exits []loopExit
+	// stopped makes yield return false. Blocks from firstBlock on belong to the body.
+	stopped    *ir.Block
+	firstBlock int
+}
+
+// loopExit is a way out of a loop body other than its end, break and continue.
+type loopExit struct {
+	target *ir.Block
+	// returning is the function that returns, if one does.
+	returning *lowerFrame
 }
 
 type callArgument struct {
@@ -1451,6 +1465,7 @@ type lowerer struct {
 	keptLocals                map[int]bool
 	indexCells                map[int]bool
 	gotoLoops                 map[*ast.LabeledStmt]token.Pos
+	yields                    []*rangeYield
 	callStarts                []lowerPosition
 	typeSubstitutions         []map[*types.TypeParam]types.Type
 	dynamicDepth              int
@@ -9305,6 +9320,7 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	if len(yield.active.slots) == 1 {
 		l.guardWith(call, yield.active.slots[0], "range-over-func producer called yield after it returned false", false)
 	}
+	yield.firstBlock = len(l.builder.Function().Blocks)
 	restore := l.enterRangeBody(yield)
 	for i, target := range targets {
 		if args[i].callable != nil {
@@ -9317,6 +9333,7 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	defer l.renewGotoTargets(yield.owner, statement.Body)()
 	result := l.alloc("range.yield", types.Typ[types.Bool])
 	continued, broken, merge := l.newBlock(), l.newBlock(), l.newBlock()
+	yield.stopped = broken
 	restoreLabel := l.pushLabel(yield.label, broken, continued)
 	l.breaks = append(l.breaks, broken)
 	l.continues = append(l.continues, continued)
@@ -9343,9 +9360,9 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 func (l *lowerer) enterRangeBody(yield *rangeYield) func() {
 	pkg, labels, callStack := l.pkg, l.labels, l.callStack
 	l.pkg, l.labels, l.callStack = yield.pkg, yield.labels, yield.callStack
-	l.frames = append(l.frames, yield.owner)
+	l.frames, l.yields = append(l.frames, yield.owner), append(l.yields, yield)
 	return func() {
-		l.frames = l.frames[:len(l.frames)-1]
+		l.frames, l.yields = l.frames[:len(l.frames)-1], l.yields[:len(l.yields)-1]
 		l.pkg, l.labels, l.callStack = pkg, labels, callStack
 	}
 }
@@ -9358,7 +9375,126 @@ func (l *lowerer) rangeFunc(n *ast.RangeStmt, label string, callable *staticCall
 	}
 	yield.active = l.allocZeroed("range.yield.active", types.Typ[types.Bool], n)
 	l.store(yield.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
+	if leavesLoop(n, label) && l.runsAfterYield(callable) {
+		yield.exit = l.allocZeroed("range.exit", types.Typ[types.Int], n)
+	}
 	l.inlineStaticCallable(&ast.CallExpr{Fun: n.X}, callable, []callArgument{{callable: &staticCallable{yield: yield}}})
+	if len(yield.exits) == 0 {
+		return
+	}
+	done, blocks, cases := l.newBlock(), make([]*ir.Block, len(yield.exits)), make([]ir.SwitchCase, len(yield.exits))
+	for index := range yield.exits {
+		blocks[index] = l.newBlock()
+		cases[index] = ir.SwitchCase{Value: float64(index + 1), Target: blocks[index].ID}
+	}
+	_ = l.builder.Switch(yield.exit.slots[0], cases, done)
+	for index, exit := range yield.exits {
+		l.setCurrent(blocks[index])
+		l.leave(exit, n)
+	}
+	l.setCurrent(done)
+}
+
+// leave goes to exit. If that ends a loop over an iterator function, the iterator
+// finishes first: its yield returns false, and rangeFunc goes on to exit.
+func (l *lowerer) leave(exit loopExit, node ast.Node) {
+	if l.current() == nil || l.current().Terminator != nil {
+		return
+	}
+	for index := len(l.yields) - 1; index >= 0 && exit.target.ID < l.yields[index].firstBlock; index-- {
+		yield := l.yields[index]
+		if len(yield.exit.places) == 0 {
+			continue
+		}
+		number := slices.Index(yield.exits, exit)
+		if number < 0 {
+			number = len(yield.exits)
+			yield.exits = append(yield.exits, exit)
+		}
+		l.store(yield.exit, scalarValue(ir.Const{Value: float64(number + 1)}, types.Typ[types.Int]), node)
+		l.jump(yield.stopped)
+		return
+	}
+	if exit.returning != nil {
+		l.returnJump(exit.returning)
+		return
+	}
+	l.jump(exit.target)
+}
+
+// leavesLoop reports whether a loop body has a statement that goes somewhere else
+// than to the next pass or behind the loop.
+func leavesLoop(n *ast.RangeStmt, label string) bool {
+	returns, inside, used := false, map[string]bool{}, map[string]bool{}
+	ast.Inspect(n.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			returns = true
+		case *ast.LabeledStmt:
+			inside[node.Label.Name] = true
+		case *ast.BranchStmt:
+			if node.Label != nil && (node.Label.Name != label || node.Tok == token.GOTO) {
+				used[node.Label.Name] = true
+			}
+		}
+		return true
+	})
+	maps.DeleteFunc(used, func(name string, _ bool) bool { return inside[name] })
+	return returns || len(used) != 0
+}
+
+// runsAfterYield reports whether an iterator function can run code after yield
+// returned false. "if !yield(v) { return }" runs none in a function without defer.
+func (l *lowerer) runsAfterYield(callable *staticCallable) bool {
+	if len(callable.alternatives) != 0 {
+		return slices.ContainsFunc(callable.alternatives, l.runsAfterYield)
+	}
+	var pkg *packages.Package
+	var function *ast.FuncType
+	var body *ast.BlockStmt
+	if callable.literal != nil {
+		pkg, function, body = callable.pkg, callable.literal.Type, callable.literal.Body
+	} else if callable.function != nil {
+		pkg = l.packages[callable.function.Pkg()]
+		if declaration := findFuncDecl(pkg, callable.function); declaration != nil {
+			function, body = declaration.Type, declaration.Body
+		}
+	} else if callable.interfaceMethod == nil {
+		return false
+	}
+	if pkg == nil || body == nil || len(function.Params.List) != 1 || len(function.Params.List[0].Names) != 1 {
+		return true
+	}
+	yield := pkg.TypesInfo.Defs[function.Params.List[0].Names[0]]
+	deferred, uses := false, 0
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.DeferStmt:
+			deferred = true
+		case *ast.Ident:
+			if pkg.TypesInfo.Uses[node] == yield {
+				uses++
+			}
+		}
+		return true
+	})
+	ast.Inspect(body, func(node ast.Node) bool {
+		if _, literal := node.(*ast.FuncLit); literal {
+			return false
+		}
+		if statement, ok := node.(*ast.IfStmt); ok && len(statement.Body.List) == 1 {
+			_, returns := statement.Body.List[0].(*ast.ReturnStmt)
+			if condition, ok := statement.Cond.(*ast.UnaryExpr); ok && returns && condition.Op == token.NOT {
+				if call, ok := condition.X.(*ast.CallExpr); ok && calledObject(pkg, call.Fun) == yield {
+					uses--
+				}
+			}
+		}
+		return true
+	})
+	return deferred || uses != 0
 }
 
 func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCallable, args []callArgument) lowerValue {
@@ -10077,7 +10213,7 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 				if target == nil {
 					l.errorAt(n, "goto label %s is not declared in this function", n.Label.Name)
 				} else {
-					l.jump(target)
+					l.leave(loopExit{target: target}, n)
 				}
 				break
 			}
@@ -10091,13 +10227,13 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 				if targets.breakTarget == nil {
 					l.errorAt(n, "label %s cannot be used with break", n.Label.Name)
 				} else {
-					l.jump(targets.breakTarget)
+					l.leave(loopExit{target: targets.breakTarget}, n)
 				}
 			case token.CONTINUE:
 				if targets.continueTarget == nil {
 					l.errorAt(n, "label %s does not name a loop", n.Label.Name)
 				} else {
-					l.jump(targets.continueTarget)
+					l.leave(loopExit{target: targets.continueTarget}, n)
 				}
 			default:
 				l.errorAt(n, "unsupported labeled branch %s", n.Tok)
@@ -10149,7 +10285,7 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 	case *ast.ReturnStmt:
 		frame := l.frames[len(l.frames)-1]
 		l.storeReturn(frame, n)
-		l.returnJump(frame)
+		l.leave(loopExit{target: frame.returnBlock, returning: frame}, n)
 	case *ast.EmptyStmt:
 	default:
 		l.errorAt(n, "unsupported callback statement %T", n)

@@ -2170,3 +2170,69 @@ next:
 	}
 	Mem.O2 = sum
 }
+
+type RangeFuncExits struct {
+	play.Archetype `archetype:"name=RangeFuncExits"`
+}
+
+func (*RangeFuncExits) UpdateSequential() {
+	Mem.O4 = 0
+	count := func(yield func(float64) bool) {
+		defer func() { Mem.O4 = Mem.O4*4 + 1 }()
+		for i := 1.0; i <= Mem.A0; i++ {
+			if !yield(i) {
+				Mem.O4 = Mem.O4*4 + 2
+				return
+			}
+		}
+	}
+	double := func(yield func(float64) bool) {
+		for value := range count {
+			if !yield(value * 2) {
+				Mem.O4 = Mem.O4*4 + 3
+				break
+			}
+		}
+	}
+	find := func(limit float64) (found float64) {
+		for value := range double {
+			for other := range iterators.Upto(value) {
+				if value+other > limit {
+					return value*10 + other
+				}
+			}
+		}
+		return -1
+	}
+	Mem.O0 = find(Mem.A1)
+	Mem.O1 = find(100)
+	named := func() (result float64) {
+		for value := range func(yield func(float64) bool) { yield(Mem.A1); result *= 10 } {
+			return value + 1
+		}
+		return -1
+	}
+	Mem.O2 = named()
+	sum := 0.0
+outer:
+	for i := 1.0; i < 5; i++ {
+		for value := range count {
+			sum = sum*2 + value
+			if i == 3 {
+				break outer
+			}
+			if value == i {
+				continue outer
+			}
+		}
+	}
+	for value := range count {
+		if value == 2 {
+			goto done
+		}
+		sum += 1000
+	}
+	sum = -1
+done:
+	Mem.O3 = sum
+}
