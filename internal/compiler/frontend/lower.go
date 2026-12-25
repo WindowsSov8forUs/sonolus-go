@@ -6804,7 +6804,7 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 		l.jump(merge)
 	}
 	l.setCurrent(invalid)
-	_ = l.builder.MarkUnreachable()
+	l.terminateRuntime(call, "use of a container without a value")
 	l.setCurrent(merge)
 	return result
 }

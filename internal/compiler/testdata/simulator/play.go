@@ -1314,6 +1314,21 @@ func (note *NilCallableNote) Preprocess() {
 	note.Value = float64(callable()) + 1
 }
 
+type UnsetContainerNote struct {
+	play.Archetype `archetype:"name=UnsetContainerNote"`
+	Selector       float64 `archetype:"imported,name=selector"`
+	Value          float64 `archetype:"memory"`
+}
+
+func (note *UnsetContainerNote) Preprocess() {
+	var held struct{ Values sonolus.VarArray[float64] }
+	if note.Selector == 0 {
+		held.Values = sonolus.NewVarArray[float64](2)
+	}
+	held.Values.Append(7)
+	note.Value = held.Values.Get(0) + 1
+}
+
 func (note *NilPointerNote) Preprocess() {
 	var pointer *float64
 	if note.Selector == 0 && pointer == nil {
