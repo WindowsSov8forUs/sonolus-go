@@ -2512,3 +2512,45 @@ func (n *NilFunctions) UpdateSequential() {
 		Mem.O4 += step(float64(i))
 	}
 }
+
+// swing leaves locals behind that belonged to its own variables.
+func swing(size float64) float64 {
+	points := [3]paired{{size, 1}, {2, size}, {3, 4}}
+	near, far := &points[0], &points[1]
+	for i := 0; i < 2; i++ {
+		near, far = &points[i], &points[i+1]
+	}
+	return near.X + far.Y
+}
+
+type LoopFunctions struct {
+	play.Archetype `archetype:"name=LoopFunctions"`
+}
+
+// What a pass stores is right whatever the locals of the pass were used for
+// before the loop.
+func (l *LoopFunctions) UpdateSequential() {
+	pair := pairOf(Mem.A0, Mem.A1)
+	total := func() float64 { return 0 }
+	one, two := paired{1, 2}, paired{3, 4}
+	mark := &one
+	unused, totals, marks := swing(Mem.A0), 0.0, 0.0
+	for i := 0; i < 2; i++ {
+		marks += mark.X
+		func() {
+			values := pair.Values()
+			total = func() float64 {
+				sum := 0.0
+				for value := range values {
+					sum = sum*2 + value
+				}
+				return sum
+			}
+		}()
+		unused += swing(Mem.A1)
+		totals = totals*10 + total()
+		mark = &two
+	}
+	Mem.O0 = totals
+	Mem.O1 = marks + unused*0
+}

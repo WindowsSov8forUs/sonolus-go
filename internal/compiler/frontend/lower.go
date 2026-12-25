@@ -3063,6 +3063,7 @@ func (l *lowerer) endInlineLocalScope(result lowerValue) {
 			continue
 		}
 		released[id] = true
+		l.forgetLocal(id)
 		typ := l.builder.Function().Locals[id]
 		key := localTypePoolKey(typ)
 		l.localPool[key] = append(l.localPool[key], id)
