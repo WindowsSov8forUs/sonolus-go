@@ -1885,7 +1885,7 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 }
 
 func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
-	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 6} {
+	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 7} {
 		_, err := parseMode(mode.ModePlay, "./testdata/"+name)
 		if err == nil || strings.Count(err.Error(), "declare that variable outside the loop") != want {
 			t.Errorf("%s: want %d errors, got: %v", name, want, err)

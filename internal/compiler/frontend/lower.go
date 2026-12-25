@@ -11547,6 +11547,9 @@ func inMemory(value lowerValue) bool {
 	if value.levelGlobal != nil || value.persistentPointer != nil {
 		return true
 	}
+	if value.pointerLoad != nil {
+		return inMemory(lowerValue{pointer: value.pointerLoad.pointer})
+	}
 	if value.pointer != nil {
 		return slices.ContainsFunc(value.pointer.alternatives, func(target []ir.Place) bool {
 			return len(target) != 0 && isMemoryPlace(target[0])
