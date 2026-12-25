@@ -96,9 +96,15 @@ func (note *Note) Terminate() {
 
 type lane struct{ Values [3]float64 }
 
+type linked struct {
+	Values [3]float64
+	Head   *part
+}
+
 type lanes struct {
 	sonolus.LevelMemoryResource
-	Left lane
+	Left      lane
+	Near, Far linked
 }
 
 var Lanes = lanes{}
@@ -113,6 +119,21 @@ func (slide *Slide) UpdateSequential() {
 	left := &Lanes.Left
 	kept := &slide.Value
 	for i, value := range left.Values {
+		if i == 1 {
+			kept = &value
+		}
+	}
+	slide.Value = *kept
+}
+
+// So is one in a struct with a pointer field, when the target is chosen at runtime.
+func (slide *Slide) UpdateParallel() {
+	side := &Lanes.Near
+	if slide.Value > 1 {
+		side = &Lanes.Far
+	}
+	kept := &slide.Value
+	for i, value := range side.Values {
 		if i == 1 {
 			kept = &value
 		}
