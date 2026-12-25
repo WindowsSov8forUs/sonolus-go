@@ -95,6 +95,7 @@ var jsParityCases = []struct {
 	{"PointerCompound", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 5, 8: 4, 9: 4}},
 	{"MixedCompound", map[int]float64{0: 3}, map[int]float64{6: 4, 7: 9, 8: 11, 9: 7}},
 	{"PointerIndex", map[int]float64{0: 3, 1: 1}, map[int]float64{6: 2, 7: 9, 8: 10}},
+	{"RangeConstants", map[int]float64{1: 5}, map[int]float64{6: 1, 7: 0}},
 	{"PointerRebind", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 7, 9: 3}},
 	{"LoopPointers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 4, 9: 7, 10: 33}},
 	{"LoopValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 5, 7: 7, 8: 13, 9: 4, 10: 7}},
@@ -130,6 +131,8 @@ var jsParityCases = []struct {
 	{"EntityViewAssign", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 59, 7: 5, 8: 4, 9: 5}},
 	{"EntityViewElement", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 1, 7: 5, 8: 5, 9: 3}},
 	{"EntityViewItems", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 2, 7: 1, 8: 3, 9: 5}},
+	{"EntityViewRange", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 9, 9: 9}},
+	{"RangeVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 9, 9: 1212434}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

@@ -868,6 +868,22 @@ type mixedWhole struct {
 	Nils [2]noData
 }
 
+type RangeConstants struct {
+	play.Archetype `archetype:"name=RangeConstants"`
+}
+
+func (*RangeConstants) UpdateSequential() {
+	values, sum, last := [3]float64{0, 0, 2}, k(0), k(1)
+	for i, value := range values {
+		if value == 2 {
+			last = float64(i) - 2
+			break
+		}
+		sum += value*(Mem.A1/Mem.N0) + float64(i)
+	}
+	Mem.O0, Mem.O1 = sum, last*(Mem.A1/Mem.N0)
+}
+
 type PointerFieldAddr struct {
 	play.Archetype `archetype:"name=PointerFieldAddr"`
 }
@@ -1991,4 +2007,52 @@ func (*EntityViewItems) UpdateSequential() {
 	part.Items.Append(7)
 	Mem.O0, Mem.O1 = float64(sharedPart(1).Items.Len()), float64(sharedPart(2).Items.Len())
 	Mem.O2, Mem.O3 = sharedPart(1).Items.Get(0), items.Get(1)
+}
+
+type EntityViewRange struct {
+	play.Archetype `archetype:"name=EntityViewRange"`
+}
+
+func (*EntityViewRange) UpdateSequential() {
+	sharedPart(1).X, sharedPart(2).X, sharedPart(3).X = Mem.A0, Mem.A1, 9
+	views := [2]*SharedPart{sharedPart(1), sharedPart(2)}
+	for i, view := range views {
+		views[1] = sharedPart(3)
+		view.X += float64(i) + 1
+	}
+	Mem.O0, Mem.O1, Mem.O2 = sharedPart(1).X, sharedPart(2).X, sharedPart(3).X
+	last := sharedPart(1)
+	for _, last = range views {
+	}
+	Mem.O3 = last.X
+}
+
+type RangeVariables struct {
+	play.Archetype `archetype:"name=RangeVariables"`
+}
+
+func (*RangeVariables) UpdateSequential() {
+	var kept [3]*float64
+	for i, value := range [3]float64{Mem.A0, Mem.A1, 7} {
+		value += float64(i)
+		kept[i] = &value
+	}
+	Mem.O0, Mem.O1, Mem.O2 = *kept[0], *kept[1], *kept[2]
+	sum := 0.0
+outer:
+	for i, row := range [2][2]float64{{1, 2}, {4, 3}} {
+		repeats := 0
+	again:
+		for _, value := range row {
+			if value == Mem.A0 && repeats > 0 {
+				continue outer
+			}
+			sum = sum*10 + value
+		}
+		if repeats <= i {
+			repeats++
+			goto again
+		}
+	}
+	Mem.O3 = sum
 }

@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -11257,7 +11258,8 @@ func (l *lowerer) forLoop(n *ast.ForStmt, label string) {
 }
 
 func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
-	defer l.enterLoop()()
+	leave := l.enterLoop()
+	defer func() { leave() }()
 	if signature, ok := types.Unalias(l.pkg.TypesInfo.TypeOf(n.X)).Underlying().(*types.Signature); ok && signature.Params().Len() == 1 && signature.Results().Len() == 0 {
 		yieldSignature, yieldOK := types.Unalias(signature.Params().At(0).Type()).Underlying().(*types.Signature)
 		if yieldOK && yieldSignature.Results().Len() == 1 {
@@ -11330,6 +11332,7 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		l.errorAt(n.X, "range is only supported for int values, fixed arrays or pointers to fixed arrays, variadic parameters, and catalog containers")
 		return
 	}
+	unroll := collection.container == nil && collection.stream == nil && !inMemory(collection)
 	var length ir.Expr
 	var elementType types.Type
 	arrayLength := 0
@@ -11375,9 +11378,103 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		}
 		elementType = slice.Elem()
 	}
+	if unroll {
+		leave()
+		leave = func() {}
+		if !ok && len(collection.places) != 0 {
+			collection.type_, collection.variadic = types.NewArray(elementType, int64(arrayLength)), nil
+		}
+		l.unrolledRange(n, label, collection, arrayLength)
+		return
+	}
 	l.settle(n, func() {
 		l.collectionLoop(n, label, collection, pointerCollection, pointerArray, array, length, elementType, arrayLength)
 	})
+}
+
+// inMemory reports whether an array, or an array a pointer can refer to, is stored
+// outside the callback. sonolus.js reads such an array in a loop.
+func inMemory(value lowerValue) bool {
+	if value.levelGlobal != nil || value.persistentPointer != nil {
+		return true
+	}
+	if value.pointer != nil {
+		return slices.ContainsFunc(value.pointer.alternatives, func(target []ir.Place) bool {
+			return len(target) != 0 && isMemoryPlace(target[0])
+		})
+	}
+	if value.aggregatePointer != nil {
+		return slices.ContainsFunc(value.aggregatePointer.alternatives, inMemory)
+	}
+	if value.aggregate != nil {
+		return slices.ContainsFunc(value.aggregate.fields, inMemory)
+	}
+	if len(value.places) != 0 {
+		return isMemoryPlace(value.places[0])
+	}
+	if len(value.slots) != 0 {
+		load, ok := value.slots[0].(ir.Load)
+		return ok && isMemoryPlace(load.Place)
+	}
+	return false
+}
+
+func isMemoryPlace(place ir.Place) bool {
+	_, memory := place.(ir.MemoryPlace)
+	return memory
+}
+
+// unrolledRange lowers the body once per element. Like sonolus.js, the index and
+// constant elements are constants in it.
+func (l *lowerer) unrolledRange(n *ast.RangeStmt, label string, collection lowerValue, length int) {
+	exit := l.newBlock()
+	element := &ast.IndexExpr{X: n.X, Index: n.X}
+	defer l.renewGotoTargets(n.Body)()
+	for position := range length {
+		errs, next := len(l.errs), l.newBlock()
+		index := scalarValue(ir.Const{Value: float64(position)}, types.Typ[types.Int])
+		restoreLabel := l.pushLabel(label, exit, next)
+		if !blankExpr(n.Key) {
+			l.assignRangeValue(n.Key, n.Tok, index)
+		}
+		if !blankExpr(n.Value) {
+			l.assignRangeValue(n.Value, n.Tok, l.element(element, collection, index))
+		}
+		if position != 0 {
+			l.renewGotoTargets(n.Body)
+		}
+		l.breaks = append(l.breaks, exit)
+		l.continues = append(l.continues, next)
+		l.dynamic(func() { l.stmts(n.Body.List) })
+		l.jump(next)
+		l.breaks = l.breaks[:len(l.breaks)-1]
+		l.continues = l.continues[:len(l.continues)-1]
+		restoreLabel()
+		l.setCurrent(next)
+		if len(l.errs) != errs {
+			break
+		}
+	}
+	l.jump(exit)
+	l.setCurrent(exit)
+}
+
+// renewGotoTargets gives the labels of a body lowered again blocks of their own.
+func (l *lowerer) renewGotoTargets(body *ast.BlockStmt) func() {
+	frame := l.frames[len(l.frames)-1]
+	previous := maps.Clone(frame.gotoTargets)
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.LabeledStmt:
+			if label, _ := frame.pkg.TypesInfo.Defs[node.Label].(*types.Label); label != nil {
+				frame.gotoTargets[label] = l.newBlock()
+			}
+		}
+		return true
+	})
+	return func() { frame.gotoTargets = previous }
 }
 
 func (l *lowerer) collectionLoop(n *ast.RangeStmt, label string, collection, pointerCollection lowerValue, pointerArray, array *types.Array, length ir.Expr, elementType types.Type, arrayLength int) {
