@@ -134,6 +134,7 @@ var jsParityCases = []struct {
 	{"EntityViewRange", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4, 7: 7, 8: 9, 9: 9}},
 	{"RangeVariables", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 9, 9: 1212434}},
 	{"RangeTargets", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 573, 7: 351, 8: 6, 9: 5, 10: 3}},
+	{"RangeFuncValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 33, 7: 3, 8: 357, 9: 0}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

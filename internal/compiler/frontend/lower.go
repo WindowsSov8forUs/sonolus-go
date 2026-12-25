@@ -9298,7 +9298,7 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	if statement.Value != nil {
 		targets = append(targets, statement.Value)
 	}
-	if len(args) != len(targets) {
+	if len(args) < len(targets) {
 		l.errorAt(call, "range-over-func yielded %d values; expected %d", len(args), len(targets))
 		return lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{ir.Const{}}}
 	}
@@ -11637,7 +11637,9 @@ func (l *lowerer) storeRangeValue(destination, value lowerValue, target ast.Expr
 
 func (l *lowerer) assignRangeValue(target ast.Expr, op token.Token, value lowerValue) {
 	if op != token.DEFINE {
-		l.storeRangeValue(l.operand(target), value, target)
+		if !blankExpr(target) {
+			l.storeRangeValue(l.operand(target), value, target)
+		}
 		return
 	}
 	identifier, ok := target.(*ast.Ident)

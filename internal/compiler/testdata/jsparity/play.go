@@ -2087,3 +2087,27 @@ func (*RangeTargets) UpdateSequential() {
 	}
 	Mem.O4 = owners[2].Count
 }
+
+type RangeFuncValues struct {
+	play.Archetype `archetype:"name=RangeFuncValues"`
+}
+
+func (*RangeFuncValues) UpdateSequential() {
+	pairs := func(yield func(int, float64) bool) { _ = yield(0, Mem.A0) && yield(1, Mem.A1) && yield(2, 7) }
+	count, sum := 0.0, 0.0
+	for range pairs {
+		count++
+	}
+	for _ = range pairs {
+		count += 10
+	}
+	for i := range pairs {
+		sum += float64(i)
+	}
+	Mem.O0, Mem.O1 = count, sum
+	var kept [4]float64
+	i := 3
+	for i, kept[i] = range pairs {
+	}
+	Mem.O2, Mem.O3 = kept[0]*100+kept[1]*10+kept[2], kept[3]
+}
