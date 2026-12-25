@@ -9623,6 +9623,8 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	if literal.Type.Results != nil && len(frame.result.multi) != 0 {
 		tuple, _ := types.Unalias(l.resolveType(resultType)).(*types.Tuple)
 		l.bindNamedMultiResults(frame, literal.Type.Results, tuple)
+	} else if literal.Type.Results != nil && (frame.interfaceResult || frame.callableResult != nil) {
+		l.bindNamedTargetResult(frame, literal.Type.Results)
 	} else if literal.Type.Results != nil && frame.result.aggregatePointer != nil {
 		if sig.Results().Len() != 1 {
 			l.errorAt(literal.Type.Results, "aggregate pointer helper result must be a single value")
@@ -9775,6 +9777,26 @@ func (l *lowerer) bindNamedMultiResults(frame *lowerFrame, fields *ast.FieldList
 				}
 			}
 			resultIndex++
+		}
+	}
+}
+
+// bindNamedTargetResult binds the name of an interface or function result to the
+// cell the call returns.
+func (l *lowerer) bindNamedTargetResult(frame *lowerFrame, fields *ast.FieldList) {
+	for _, field := range fields.List {
+		for _, name := range field.Names {
+			object := l.pkg.TypesInfo.Defs[name]
+			if object == nil {
+				continue
+			}
+			frame.results[object] = true
+			if frame.callableResult != nil {
+				frame.callables[object] = frame.callableResult
+				continue
+			}
+			frame.result.interface_.variable = true
+			frame.vars[object] = frame.result
 		}
 	}
 }
@@ -10014,6 +10036,8 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	if decl.Type.Results != nil && len(frame.result.multi) != 0 {
 		tuple, _ := types.Unalias(l.resolveType(resultType)).(*types.Tuple)
 		l.bindNamedMultiResults(frame, decl.Type.Results, tuple)
+	} else if decl.Type.Results != nil && (frame.interfaceResult || frame.callableResult != nil) {
+		l.bindNamedTargetResult(frame, decl.Type.Results)
 	} else if decl.Type.Results != nil && frame.result.aggregatePointer != nil {
 		if callSig.Results().Len() != 1 {
 			l.errorAt(decl.Type.Results, "aggregate pointer helper result must be a single value")
@@ -10302,6 +10326,9 @@ func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
 		return
 	}
 	if isFunctionType(frame.result.type_) {
+		if len(n.Results) == 0 {
+			return
+		}
 		if len(n.Results) != 1 {
 			l.errorAt(n, "callable helper return requires exactly one result")
 		} else if callable, ok := l.staticCallable(n.Results[0]); !ok {
@@ -10312,6 +10339,9 @@ func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
 		return
 	}
 	if frame.interfaceResult {
+		if len(n.Results) == 0 {
+			return
+		}
 		if len(n.Results) != 1 {
 			l.errorAt(n, "static interface helper return requires exactly one result")
 		} else {

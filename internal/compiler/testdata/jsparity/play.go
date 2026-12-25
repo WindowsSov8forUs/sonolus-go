@@ -2298,3 +2298,49 @@ func (u *UnsetTargets) UpdateSequential() {
 	}
 	Mem.O4 = 8
 }
+
+type figure interface{ area() float64 }
+
+type square struct{ Side float64 }
+
+func (s *square) area() float64 { return s.Side * s.Side }
+
+type strip struct{ Long, Wide float64 }
+
+func (s *strip) area() float64 { return s.Long * s.Wide }
+
+func figureOf(size float64) (result figure) {
+	result = &square{size}
+	if size > 4 {
+		return
+	}
+	defer func() { result = &strip{size, 10} }()
+	return result
+}
+
+func scaleOf(size float64) (scale func(float64) float64) {
+	scale = func(x float64) float64 { return x + size }
+	defer func() {
+		if size > 4 {
+			scale = func(x float64) float64 { return x * 10 }
+		}
+	}()
+	return scale
+}
+
+type NamedResults struct {
+	play.Archetype `archetype:"name=NamedResults"`
+}
+
+// The name of an interface or function result is the result itself.
+func (n *NamedResults) UpdateSequential() {
+	Mem.O0 = figureOf(Mem.A0).area()
+	Mem.O1 = figureOf(Mem.A1).area()
+	Mem.O2 = scaleOf(Mem.A0)(1)
+	Mem.O3 = scaleOf(Mem.A1)(1)
+	last := func() (result figure) {
+		defer func() { result = &strip{Mem.A1, 2} }()
+		return &square{Mem.A0}
+	}
+	Mem.O4 = last().area()
+}
