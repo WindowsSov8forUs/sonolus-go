@@ -5259,6 +5259,9 @@ func (l *lowerer) shortCircuit(n *ast.BinaryExpr) lowerValue {
 	result := l.alloc("shortcircuit", l.pkg.TypesInfo.TypeOf(n))
 	places := collectReturnPlaces(result)
 	left := l.materialize("shortcircuit.left", l.expr(n.X), n.X)
+	if !l.scalarCondition(n.X, left) {
+		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+	}
 	rightBlock, shortBlock, merge := l.newBlock(), l.newBlock(), l.newBlock()
 	if n.Op == token.LAND {
 		_ = l.builder.Branch(left.slots[0], rightBlock, shortBlock)
@@ -5271,6 +5274,9 @@ func (l *lowerer) shortCircuit(n *ast.BinaryExpr) lowerValue {
 	l.setCurrent(rightBlock)
 	var right lowerValue
 	l.dynamic(func() { right = l.expr(n.Y) })
+	if !l.scalarCondition(n.Y, right) {
+		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+	}
 	l.store(result, right, n.Y)
 	l.jumpExit(merge, false, start, places)
 	l.setCurrent(merge)

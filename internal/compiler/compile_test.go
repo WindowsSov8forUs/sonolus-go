@@ -1390,7 +1390,7 @@ func TestSliceConditionsReportInsteadOfPanicking(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	for _, line := range []string{"play.go:8:", "play.go:16:", "play.go:24:"} {
+	for _, line := range []string{"play.go:8:", "play.go:16:", "play.go:24:", "play.go:30:", "play.go:32:"} {
 		if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), "only array indexing is supported") {
 			t.Fatalf("missing diagnostic at %s: %v", line, err)
 		}
