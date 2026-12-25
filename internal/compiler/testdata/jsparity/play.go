@@ -2401,3 +2401,50 @@ func (o *OuterTargets) UpdateSequential() {
 		Mem.O4 = 0
 	}
 }
+
+func scaled(scale func(float64) float64, x float64) float64 {
+	if scale == nil {
+		return -1
+	}
+	return scale(x)
+}
+
+func doubled(size float64) func(float64) float64 {
+	if size > 4 {
+		return func(x float64) float64 { return x * 2 }
+	}
+	return nil
+}
+
+type NilFunctions struct {
+	play.Archetype `archetype:"name=NilFunctions"`
+}
+
+// A function variable can be nil and can be compared with nil.
+func (n *NilFunctions) UpdateSequential() {
+	Mem.O0 = scaled(doubled(Mem.A1), 5)
+	Mem.O1 = scaled(doubled(Mem.A0), 5)
+	var step func(float64) float64
+	if Mem.A0 > 2 {
+		step = func(x float64) float64 { return x + Mem.A0 }
+	}
+	if step != nil && step(1) > 3 {
+		Mem.O2 = step(10)
+	}
+	var unset func(float64) float64
+	if unset != nil {
+		Mem.O2 = unset(1)
+	}
+	step = nil
+	if step == nil || step(1) > 3 {
+		Mem.O3 = 9
+	}
+	Mem.O4 = scaled(nil, 1)
+	for i := 0; i < 3; i++ {
+		if nil == step {
+			step = doubled(Mem.A1)
+			continue
+		}
+		Mem.O4 += step(float64(i))
+	}
+}

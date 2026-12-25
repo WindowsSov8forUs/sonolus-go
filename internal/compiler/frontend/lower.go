@@ -4086,6 +4086,14 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		if n.Op == token.LAND || n.Op == token.LOR {
 			return l.shortCircuit(n)
 		}
+		if n.Op == token.EQL || n.Op == token.NEQ {
+			if isFunctionType(l.resolveType(l.pkg.TypesInfo.TypeOf(n.X))) {
+				return l.functionIsNil(n, n.X)
+			}
+			if isFunctionType(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Y))) {
+				return l.functionIsNil(n, n.Y)
+			}
+		}
 		a := l.expr(n.X)
 		if a.entity != nil {
 			a = l.allocEntityView("binary.left.entity", a, n.X)
@@ -5244,6 +5252,43 @@ func (l *lowerer) indexVariadic(n *ast.IndexExpr, base, index lowerValue) lowerV
 	return result
 }
 
+// functionIsNil lowers the comparison of function with nil.
+func (l *lowerer) functionIsNil(n *ast.BinaryExpr, function ast.Expr) lowerValue {
+	resultType := l.pkg.TypesInfo.TypeOf(n)
+	callable, ok := l.staticCallable(function)
+	if !ok {
+		l.errorAt(function, "comparison with nil requires a statically known function")
+		return zeroValue(resultType)
+	}
+	equal := ir.Expr(ir.Const{})
+	if tag, known := constantTag(callable); known {
+		if tag == -1 {
+			equal = ir.Const{Value: 1}
+		}
+	} else {
+		cell := callable
+		if slices.ContainsFunc(callable.alternatives, func(alternative *staticCallable) bool { return alternative.tag.type_ != nil }) {
+			cell = l.newCallableCell("function.nil", callable, n)
+		}
+		equal = l.pure(resource.RuntimeFunctionEqual, n, cell.tag.slots[0], ir.Const{Value: -1})
+	}
+	if value, constant := equal.(ir.Const); constant && n.Op == token.NEQ {
+		equal = ir.Const{Value: 1 - value.Value}
+	} else if n.Op == token.NEQ {
+		equal = l.pure(resource.RuntimeFunctionNot, n, equal)
+	}
+	return lowerValue{type_: resultType, slots: []ir.Expr{equal}}
+}
+
+// constantTag returns the tag of a function known at compile time: -1 for nil.
+func constantTag(callable *staticCallable) (float64, bool) {
+	if callable.tag.type_ == nil {
+		return 0, true
+	}
+	tag, constant := callable.tag.slots[0].(ir.Const)
+	return tag.Value, constant
+}
+
 func (l *lowerer) shortCircuit(n *ast.BinaryExpr) lowerValue {
 	if left, ok := constantBool(l.pkg, n.X); ok {
 		if (n.Op == token.LAND && !left) || (n.Op == token.LOR && left) {
@@ -5296,6 +5341,9 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 			break
 		}
 		expr = paren.X
+	}
+	if l.pkg.TypesInfo.Types[expr].IsNil() {
+		return &staticCallable{finiteVariant: finiteVariant[*staticCallable]{tag: scalarValue(ir.Const{Value: -1}, types.Typ[types.Int])}, frozenTag: true}, true
 	}
 	if literal, ok := expr.(*ast.FuncLit); ok {
 		captures, callables := l.captureBindings(literal)
@@ -5545,7 +5593,7 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 			}
 			continue
 		}
-		if isFunctionType(l.pkg.TypesInfo.TypeOf(argument)) {
+		if isFunctionType(l.pkg.TypesInfo.TypeOf(argument)) || l.pkg.TypesInfo.Types[argument].IsNil() && isFunctionType(l.parameterType(call, i)) {
 			callable, ok := l.staticCallable(argument)
 			if !ok {
 				l.errorAt(argument, "function argument must have one statically known callable target")
@@ -5557,6 +5605,19 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 		args = append(args, callArgument{value: l.materializeVar("call.arg", l.expr(argument), argument)})
 	}
 	return args
+}
+
+// parameterType returns the type of the parameter that takes an argument of call.
+func (l *lowerer) parameterType(call *ast.CallExpr, argument int) types.Type {
+	signature, ok := l.resolveType(l.pkg.TypesInfo.TypeOf(call.Fun)).Underlying().(*types.Signature)
+	if !ok {
+		return nil
+	}
+	last := signature.Params().Len() - 1
+	if signature.Variadic() && argument >= last {
+		return signature.Params().At(last).Type().(*types.Slice).Elem()
+	}
+	return signature.Params().At(argument).Type()
 }
 
 func (l *lowerer) call(n *ast.CallExpr) lowerValue {
@@ -9277,6 +9338,7 @@ func (l *lowerer) inlineCallableAlternatives(call *ast.CallExpr, callable *stati
 	}
 	if len(callable.targets(l, call)) == 0 {
 		l.terminateRuntime(call, "call of nil function")
+		l.setCurrent(l.newBlock())
 		return zeroValue(resultType)
 	}
 	valid := l.pure(resource.RuntimeFunctionAnd, call,
