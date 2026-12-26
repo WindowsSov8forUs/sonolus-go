@@ -2828,3 +2828,29 @@ func (*ReusedParameters) UpdateSequential() {
 	}(part)
 	Mem.O1 = part.X
 }
+
+type PointerArguments struct {
+	play.Archetype `archetype:"name=PointerArguments"`
+}
+
+// A parameter keeps the pointer it was given when the variable changes later.
+func (*PointerArguments) UpdateSequential() {
+	near, far := plainPart{Mem.A0}, plainPart{Mem.A1}
+	part := &near
+	read := func(part *plainPart) func() float64 { return func() float64 { return part.X } }(part)
+	change := func() { part = &far }
+	Mem.O0 = part.after(change)
+	Mem.O1 = read()
+	Mem.O3 = part.X
+	first, second := backed{Part: &paired{Mem.A0, 1}}, backed{Part: &paired{Mem.A1, 2}}
+	link := &first
+	Mem.O2 = func(link *backed, change func()) float64 {
+		change()
+		return link.Part.X
+	}(link, func() { link = &second })
+}
+
+func (p *plainPart) after(change func()) float64 {
+	change()
+	return p.X
+}

@@ -3383,8 +3383,8 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	if l.isAggregatePointerType(parameterType) && (isAggregatePointerValue(value) || value.nilPointer) {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
-		if frame.reboundValues[obj] {
-			l.bind(obj, l.copyAggregatePointerValue(name, value, node))
+		if frame.reboundValues[obj] || canChange(value) {
+			l.bind(obj, l.fixPointer(obj, l.copyAggregatePointerValue(name, value, node)))
 		} else {
 			l.bind(obj, value)
 		}
@@ -3410,7 +3410,7 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	if _, pointer := types.Unalias(parameterType).(*types.Pointer); pointer {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
-		if !frame.reboundValues[obj] && !frame.addressedValues[obj] {
+		if !frame.reboundValues[obj] && !frame.addressedValues[obj] && !canChange(value) {
 			l.bind(obj, value)
 			return
 		}
@@ -10176,7 +10176,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		} else {
 			receiver := args[arg].value
 			receiver.type_ = l.resolveType(sourceSig.Recv().Type())
-			if frame.reboundValues[sourceSig.Recv()] && isPointerType(receiver.type_) {
+			if isPointerType(receiver.type_) && (frame.reboundValues[sourceSig.Recv()] || canChange(receiver)) {
 				l.bindParameter(sourceSig.Recv(), receiver, sourceSig.Recv().Name(), n)
 			} else {
 				frame.vars[sourceSig.Recv()] = receiver
@@ -11249,7 +11249,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			values[i].type_ = objectType
 			if frame.reboundValues[object] || values[i].aggregatePointer != nil {
 				identifier := n.Lhs[i].(*ast.Ident)
-				l.bind(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier))
+				l.bind(object, l.fixPointer(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier)))
 			} else {
 				l.bind(object, values[i])
 			}

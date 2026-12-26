@@ -30,6 +30,8 @@ type targetHistory struct {
 	perPass bool
 	// oldest is the lowest birth of this variable and those that refer to it.
 	oldest int
+	// fixed is set when nothing assigns the variable after its declaration.
+	fixed bool
 }
 
 // outsideCall reports whether the variable, or one that refers to it, exists
@@ -1636,5 +1638,32 @@ func (l *lowerer) copyPointerVariable(object types.Object, name string, source l
 	if source.persistentPointer != nil && l.frames[len(l.frames)-1].reboundValues[object] {
 		source = l.finitePersistentPointer(source, node)
 	}
-	return l.copyPointerValue(name, source, node)
+	return l.fixPointer(object, l.copyPointerValue(name, source, node))
+}
+
+// fixPointer notes whether anything can assign object, the variable of pointer,
+// after its declaration.
+func (l *lowerer) fixPointer(object types.Object, pointer lowerValue) lowerValue {
+	frame := l.frames[len(l.frames)-1]
+	if history := pointerHistory(pointer); history != nil {
+		history.fixed = !frame.reboundValues[object] && !frame.addressedValues[object]
+	}
+	return pointer
+}
+
+func pointerHistory(value lowerValue) *targetHistory {
+	switch {
+	case value.pointer != nil:
+		return value.pointer.history
+	case value.aggregatePointer != nil:
+		return value.aggregatePointer.history
+	}
+	return nil
+}
+
+// canChange reports whether pointer is kept in a variable that can be assigned
+// while an argument still uses it.
+func canChange(pointer lowerValue) bool {
+	history := pointerHistory(pointer)
+	return history != nil && !history.fixed
 }
