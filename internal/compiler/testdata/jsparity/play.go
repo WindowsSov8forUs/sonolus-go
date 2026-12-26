@@ -2761,3 +2761,35 @@ func forwarded(count int, values ...float64) float64 {
 	}
 	return forwarded(count-1, values...) + 1
 }
+
+type AssignedContainers struct {
+	play.Archetype `archetype:"name=AssignedContainers"`
+}
+
+func (*AssignedContainers) UpdateSequential() {
+	list, other := sonolus.NewVarArray[float64](1), sonolus.NewVarArray[float64](1)
+	list.Append(Mem.A0)
+	other.Append(Mem.A1)
+	func(lists ...sonolus.VarArray[float64]) {
+		lists[0] = other
+		Mem.O0 = lists[0].Get(0)
+		lists[0], lists[1] = lists[1], lists[0]
+		Mem.O0 = Mem.O0*10 + lists[1].Get(0)
+	}(list, list)
+	func(lists ...sonolus.VarArray[float64]) {
+		for _, lists[0] = range [1]sonolus.VarArray[float64]{other} {
+		}
+		Mem.O1 = lists[0].Get(0)
+	}(list)
+	Mem.O2 = assignedList(2, list, other)
+	Mem.O3 = list.Get(0)
+}
+
+func assignedList(count int, lists ...sonolus.VarArray[float64]) float64 {
+	if count == 0 {
+		lists[0] = lists[1]
+		return 0
+	}
+	assignedList(count-1, lists...)
+	return lists[0].Get(0)
+}

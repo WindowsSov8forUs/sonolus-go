@@ -1659,9 +1659,10 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 		case *ast.RangeStmt:
 			if node.Tok == token.ASSIGN {
 				for _, target := range []ast.Expr{node.Key, node.Value} {
+					markMutable(target)
 					if identifier, ok := target.(*ast.Ident); ok && identifier.Name != "_" {
 						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
-							frame.mutableValues[object], frame.reboundValues[object] = true, true
+							frame.reboundValues[object] = true
 						}
 					}
 				}
@@ -3453,11 +3454,15 @@ func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, ar
 	element := l.resolveType(slice.Elem())
 	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
 	_, functions := callableArrayType(element)
-	stored := len(args) != 0 && !isFunctionType(element) && !functions && !isContainerType(element) && !l.containsEntityView(element) &&
-		(descriptor || l.frames[len(l.frames)-1].mutableValues[object])
+	assigned := l.frames[len(l.frames)-1].mutableValues[object]
+	stored := len(args) != 0 && !isFunctionType(element) && !functions && !isContainerType(element) && !l.containsEntityView(element) && (descriptor || assigned)
 	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args))}
 	for index, arg := range args {
-		if !stored {
+		if isContainerValue(arg.value) && assigned {
+			// Unlike copyArgument, this does not note which container it is: an
+			// assignment to the element could not change that note.
+			arg.value = l.mergeContainerValue(l.newContainerCell(object.Name(), arg.value.type_, node), arg.value, node)
+		} else if !stored {
 			arg = l.copyArgument(object.Name(), arg, node)
 		}
 		variadic.elements[index], variadic.callables[index] = arg.value, arg.callable
