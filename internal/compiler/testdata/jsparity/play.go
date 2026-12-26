@@ -2854,3 +2854,153 @@ func (p *plainPart) after(change func()) float64 {
 	change()
 	return p.X
 }
+
+type spot struct{ X, Y float64 }
+
+func (s *spot) get() float64  { return s.X }
+func (s *spot) set(x float64) { s.X = x }
+func (s spot) sum() float64 {
+	s.X *= 10
+	return s.X + s.Y
+}
+
+type sized struct {
+	Size float64
+	spot
+}
+
+type framed struct {
+	Margin float64
+	sized
+}
+
+type linked struct {
+	*spot
+	Size float64
+}
+
+type getter interface{ get() float64 }
+
+func getFrom[T getter](value T) float64 { return value.get() }
+
+type EmbeddedMethods struct {
+	play.Archetype `archetype:"name=EmbeddedMethods"`
+}
+
+// A method of an embedded struct or pointer takes the embedded field, not the
+// struct around it.
+func (*EmbeddedMethods) UpdateSequential() {
+	frame := framed{7, sized{8, spot{Mem.A0, 1}}}
+	frame.set(frame.get() + 1)
+	Mem.O0 = frame.sum()*100 + frame.Margin*10 + frame.Size
+	near, far := spot{Mem.A0, 1}, spot{Mem.A1, 2}
+	links := [2]linked{{&near, 7}, {&far, 8}}
+	index := 0
+	if Mem.A1 > 4 {
+		index = 1
+	}
+	set := links[index].set
+	links[index].spot = &near
+	set(links[index].get() + 6)
+	Mem.O1 = far.X
+	defer func() { Mem.O2 = near.X }()
+	defer links[index].set(4)
+}
+
+type EmbeddedReceivers struct {
+	play.Archetype `archetype:"name=EmbeddedReceivers"`
+}
+
+// Interfaces, type parameters and method expressions find such a method too.
+func (*EmbeddedReceivers) UpdateSequential() {
+	frame := framed{7, sized{8, spot{Mem.A0, 1}}}
+	link := linked{&spot{Mem.A1, 2}, 9}
+	var value getter = &frame
+	Mem.O0 = value.get()
+	if Mem.A1 > 4 {
+		value = link
+	}
+	Mem.O1 = value.get()
+	Mem.O2 = getFrom(&frame)*10 + getFrom(link)
+	Mem.O3 = (*framed).get(&frame)*100 + linked.sum(link)
+}
+
+type Timed struct {
+	Time float64 `archetype:"memory"`
+}
+
+func (t *Timed) advance(x float64) float64 {
+	t.Time += x
+	return t.Time
+}
+
+type Placed struct {
+	Lane float64 `archetype:"memory"`
+	Seen float64 `archetype:"shared"`
+	Timed
+}
+
+func (p *Placed) move(x float64) { p.Lane = p.advance(x) * 10 }
+func (p *Placed) see(x float64)  { p.Seen = x + 1 }
+
+type StartedBase struct {
+	play.Archetype `archetype:"abstract"`
+	Start          float64 `archetype:"memory"`
+}
+
+func (s *StartedBase) begin(x float64) { s.Start = x }
+
+type EmbeddedMixins struct {
+	StartedBase    `archetype:"base"`
+	play.Archetype `archetype:"name=EmbeddedMixins"`
+	Placed
+}
+
+// A method of a base or a mixin takes the archetype itself.
+func (e *EmbeddedMixins) UpdateSequential() {
+	e.begin(Mem.A0)
+	e.move(Mem.A1)
+	Mem.O0 = e.advance(1)
+	Mem.O1 = e.Lane
+	Mem.O2 = e.Start
+}
+
+type anchor struct{ Spot *spot }
+
+func (a anchor) sum() float64 { return a.Spot.X*10 + a.Spot.Y }
+
+type anchored struct {
+	Size float64
+	anchor
+}
+
+type storedMemory struct {
+	sonolus.LevelMemoryResource
+	Near, Far spot
+	Link      linked
+	Held      anchored
+}
+
+var stored = storedMemory{}
+
+func (s *spot) leave() float64 {
+	stored.Link.spot = &stored.Far
+	return s.X
+}
+
+type EmbeddedMemory struct {
+	play.Archetype `archetype:"name=EmbeddedMemory"`
+}
+
+// The struct can also be in level memory, and the archetype can be another
+// entity.
+func (*EmbeddedMemory) UpdateSequential() {
+	stored.Near, stored.Far = spot{Mem.A0, 1}, spot{Mem.A1, 2}
+	stored.Link, stored.Held = linked{&stored.Near, 7}, anchored{8, anchor{&stored.Far}}
+	Mem.O0 = stored.Link.leave()
+	Mem.O1 = stored.Link.get()
+	Mem.O2 = stored.Held.sum()
+	other := sonolus.EntityRef[EmbeddedMixins]{Index: 1}.Get()
+	other.see(Mem.A0)
+	Mem.O3 = other.Seen
+}

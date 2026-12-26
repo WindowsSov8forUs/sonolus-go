@@ -358,7 +358,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - Go 1.25 range-over-func 的 0/1/2 value yield、`break`、`continue`、`goto` 和外层 `return`；离开循环时与 Go 一致，先执行迭代函数余下的代码和 `defer`，再返回或跳转；迭代函数可以来自其他 package，也可以嵌套遍历同一个迭代函数；接收的变量可以比 yield 的值少。
 - `play.Touches.Values()` 与 `play.Touches.Items()` 提供当前 frame touch 集合的 value/index-value iterator；进入 iterator 时冻结 touch count，每个 Touch 从原 RuntimeTouch backing 读取。低层 `Count/Get` 保留为显式索引访问。
 - 时间 facade 与 Py 的模式语义一致：Play、Watch、Tutorial 都提供 `Now`、`Delta`、`Scaled`、`Previous` 与 `OffsetAdjusted`；Tutorial 的 `Scaled`、`OffsetAdjusted` 等于 `Now`，`Previous` 为 `Now-Delta`。Preview 只提供谱面 timing 转换，不伪造 runtime frame 时间。
-- 跨用户包 helper、具体方法、泛型实例、立即调用闭包、命名/多返回值和裸 return。泛型实例在 inline frame 内使用具体 type substitution，因此 scalar、`[N]T`、`struct{...T}`、generic named type、`*T`、`Zero[T]` 与 `SlotsOf[T]` 都按实例化后的多槽 layout lowering。
+- 跨用户包 helper、具体方法（也可以经外层结构体调用嵌入的结构体、指针或接口的方法）、泛型实例、立即调用闭包、命名/多返回值和裸 return。泛型实例在 inline frame 内使用具体 type substitution，因此 scalar、`[N]T`、`struct{...T}`、generic named type、`*T`、`Zero[T]` 与 `SlotsOf[T]` 都按实例化后的多槽 layout lowering。
 - 返回闭包、bound method value、具体类型与静态 interface 的 method expression（`T.M`、`(*T).M`、`I.M`）、package 级不可变 callable、局部 callable/参数的普通重赋值与有限 runtime target dispatch，以及由编译期常量状态证明终止的最多 256 层递归。局部 callable 即使在 runtime 分支内声明也保持静态目标。函数变量、参数和返回值可以是 `nil`，也可以和 `nil` 比较；nil callable 调用在所有 runtime-check 等级终止 callback，`notify` 额外发出诊断。method expression 的显式 receiver 严格求值一次，interface receiver 继续通过 finite concrete-type variant 去虚拟化，不生成 runtime interface 对象。
 - 一维固定 `[N]func(...) ...` 数组的 literal、零值、值复制、动态索引、元素重赋值、value range、helper 参数与返回。每个元素保存有限 target tag；数组赋值和 value range 复制当时目标，后续修改不会反向影响快照。具有静态 initializer 的 package 数组可作为不可变函数表使用，对应 pydori 的 `PHASES` 等 module-level callable tuple；callback 内不得修改其元素或整体值。
 - 普通 package scalar、record 与定长数组同样要求 pure static initializer，并在 callback 中保持不可变。常量索引直接选择对应 slot。动态索引带边界检查，按元素值选择 lowering：等差的单槽常量表降为 `first + index·step`；其余全部为常量且每个值都能被 binary32 精确表示的数组（含多槽元素与不可寻址的数组字面量）与 sonolus.py 一样放入 `EngineRom`，每个访问点只生成一次 ROM 读取；不能被 binary32 精确表示的表保持精确值，生成只物化所选元素的有限 switch。三者都不为每次访问复制完整 package array backing。
@@ -381,7 +381,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 明确拒绝：
 
 - 可逃逸或存储的通用 runtime interface 对象、反射、goroutine、channel，以及需要动态栈的重复 `defer`。
-- 动态递归、重复递归状态、runtime-created closure、函数值逃逸到 aggregate/interface/storage。
+- 动态递归、重复递归状态、runtime-created closure、函数值逃逸到 aggregate/interface/storage。嵌入接口的结构体又存进这个接口时，经它调用嵌入的方法也算动态递归；持久存储里的接口字段按可能保存每一个实现它的类型处理。
 - 在多重赋值、`range` 或可变参数的元素里给函数重新赋值，例如 `f, g = g, f`、`fs[0], fs[1] = fs[1], fs[0]`。函数只能用单独一条赋值语句，存进局部变量或局部定长数组的元素。
 - 普通运行时 slice/map/string 操作和未登记 builtin。
 - 无法枚举有限 backing/target 集合的动态容器或调用，以及容器 descriptor 向 runtime storage 的逃逸。
