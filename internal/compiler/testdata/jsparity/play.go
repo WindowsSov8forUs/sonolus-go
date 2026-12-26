@@ -2956,7 +2956,7 @@ type EmbeddedMixins struct {
 	Placed
 }
 
-// A method of a base or a mixin takes the archetype itself.
+// A method of a base or a mixin takes that part of the archetype.
 func (e *EmbeddedMixins) UpdateSequential() {
 	e.begin(Mem.A0)
 	e.move(Mem.A1)
@@ -3022,4 +3022,33 @@ func (*EmbeddedPromoted) UpdateSequential() {
 	Mem.O0 = near.X
 	Mem.O1 = near.Y
 	Mem.O2 = far.X
+}
+
+type Swung struct {
+	Swing float64 `archetype:"memory"`
+	Timed
+}
+
+func (s Swung) total() float64 { return s.Swing*10 + s.Time }
+
+type MixinValues struct {
+	play.Archetype `archetype:"name=MixinValues"`
+	Rate           float64 `archetype:"memory"`
+	Swung
+}
+
+// A mixin is also a value of its own type.
+func (m *MixinValues) UpdateSequential() {
+	m.Rate = 100
+	m.Swung = Swung{Mem.A0, Timed{Mem.A1}}
+	other := Swung{7, Timed{8}}
+	other.advance(1)
+	Mem.O0 = other.total()
+	kept := &m.Timed
+	kept.advance(1)
+	Mem.O1 = m.total()
+	m.Swung, other = other, m.Swung
+	Mem.O2 = m.total()
+	Mem.O3 = other.total()
+	Mem.O4 = m.Rate
 }

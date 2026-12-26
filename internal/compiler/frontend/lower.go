@@ -1479,7 +1479,6 @@ type lowerer struct {
 	packageInitialization     *PackageInitializationDeclaration
 	usesPackageInitialization bool
 	currentArchetype          *ArchetypeDeclaration
-	archetypeFields           map[*types.Var]*FieldDeclaration
 	archetypes                map[*types.Named]archetypeBinding
 	breaks                    []*ir.Block
 	continues                 []*ir.Block
@@ -2169,9 +2168,8 @@ func callableInstance(pkg *packages.Package, expression ast.Expr) (types.Instanc
 
 func (l *lowerer) containsEntityView(t types.Type) bool {
 	return containsType(t, func(part types.Type) bool {
-		_, pointer := part.(*types.Pointer)
 		_, exists := l.entityBinding(part)
-		return pointer && exists
+		return exists
 	})
 }
 
@@ -3156,7 +3154,17 @@ func (l *lowerer) newEntityViewLocal(name string, t types.Type, binding archetyp
 	return result
 }
 
+// entityBinding returns the archetype of an EntityRef.Get view of type t. A view
+// is a pointer: an archetype itself is plain data.
 func (l *lowerer) entityBinding(t types.Type) (archetypeBinding, bool) {
+	if !isPointerType(t) {
+		return archetypeBinding{}, false
+	}
+	return l.archetype(t)
+}
+
+// archetype returns the archetype that t, or the type t points to, declares.
+func (l *lowerer) archetype(t types.Type) (archetypeBinding, bool) {
 	named, ok := namedType(t)
 	if !ok {
 		return archetypeBinding{}, false
@@ -3679,7 +3687,7 @@ func (l *lowerer) readPointerLoad(name string, load *pointerLoad, valueType type
 		}
 		slots := make([]ir.Expr, len(places))
 		for slot, place := range places {
-			slots[slot] = ir.Load{Place: place}
+			slots[slot] = placeValue(place)
 		}
 		if err := l.builder.Store(result.places, ir.Value{Type: l.runtimeTypeOf(valueType), Slots: slots}, sourcePos(l.pkg, node.Pos())); err != nil {
 			l.errorAt(node, "%v", err)
@@ -4342,65 +4350,18 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return l.lowerLevelGlobalValue(n, declaration, storage, ir.Const{Value: float64(declaration.Offset)}, read, write)
 			}
 			l.markEntityBaseUse(n.X)
-			base, selected := l.describedField(n, n.Sel.Name, l.base(n.X), sel.Index(), l.pkg.TypesInfo.TypeOf(n))
-			if selected {
-				return base
-			}
+			base := l.base(n.X)
 			if base.entity != nil {
 				if binding, ok := l.embeddedArchetype(field); ok {
 					return l.entityViewBase(n, base, binding)
 				}
-			}
-			if field.Embedded() && l.currentArchetype != nil && base.entity == nil {
-				if named, ok := namedType(field.Type()); ok {
-					if binding, exists := l.archetypes[named]; exists {
-						inMRO := false
-						for _, member := range l.currentArchetype.MRO {
-							if member == binding.declaration {
-								inMRO = true
-								break
-							}
-						}
-						if inMRO {
-							size := 0
-							for _, inherited := range binding.declaration.Fields {
-								size += inherited.Size
-							}
-							if size > len(base.slots) {
-								l.errorAt(n, "embedded archetype base layout exceeds receiver")
-								return lowerValue{}
-							}
-							value := lowerValue{type_: field.Type(), slots: base.slots[:size]}
-							if base.places != nil {
-								value.places = base.places[:size]
-							}
-							return value
-						}
-					}
-				}
-			}
-			if base.entity != nil {
 				return l.entityReferenceField(n, field, base)
 			}
-			if declaration, exists := l.archetypeFields[field]; exists {
-				start, size := declaration.ReceiverOffset, declaration.Size
-				if start+size > len(base.slots) {
-					l.errorAt(n, "archetype field layout exceeds receiver")
-					return lowerValue{}
-				}
-				value := lowerValue{type_: declaration.Type, slots: base.slots[start : start+size], places: base.places[start : start+size]}
-				if declaration.PersistentKind == "interface" {
-					return l.archetypePersistentInterfaceValue(n, declaration, value)
-				}
-				if declaration.ContainerKind != "" {
-					_, key, element, _ := containerTypes(declaration.Type)
-					stride := declaration.KeySize + declaration.ElementSize
-					storage, read, write := archetypeStorageAccess(declaration.Storage, l.mode, l.phase)
-					value.container = &containerValue{kind: declaration.ContainerKind, capacity: declaration.Capacity, stride: stride, keySize: declaration.KeySize, element: element, key: key, memoryStorage: storage, memoryBase: declaration.Offset + 1, memoryRead: read, memoryWrite: write}
-				}
-				return value
+			value, ok := l.describedField(n, n.Sel.Name, base, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
+			if !ok {
+				value = l.flatField(n, n.Sel.Name, value, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
 			}
-			return l.flatField(n, n.Sel.Name, base, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
+			return l.storedField(n, field, value)
 		}
 		l.errorAt(n, "unsupported selector %s", n.Sel.Name)
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -6179,21 +6140,16 @@ func (l *lowerer) flatField(n ast.Node, name string, base lowerValue, path []int
 }
 
 // embeddedField selects the embedded field at path in value. The bases and the
-// mixins of an archetype have no value of their own: their methods take the
-// archetype.
+// mixins of an EntityRef.Get view have no view of their own: their methods take
+// the view.
 func (l *lowerer) embeddedField(n ast.Node, name string, value lowerValue, path []int) lowerValue {
 	for _, index := range path {
-		if value.type_ == nil { // Selecting it was an error.
+		if value.type_ == nil || value.entity != nil { // Selecting a value without a type was an error.
 			return value
 		}
 		owner := types.Unalias(l.resolveType(value.type_))
 		if pointer, ok := owner.(*types.Pointer); ok {
 			owner = types.Unalias(pointer.Elem())
-		}
-		if named, ok := owner.(*types.Named); ok {
-			if _, archetype := l.archetypes[named]; archetype {
-				return value
-			}
 		}
 		record, ok := owner.Underlying().(*types.Struct)
 		if !ok || index >= record.NumFields() {
@@ -6201,34 +6157,13 @@ func (l *lowerer) embeddedField(n ast.Node, name string, value lowerValue, path 
 			return value
 		}
 		field := record.Field(index)
-		if l.inArchetype(field) {
-			return value
-		}
 		selected, ok := l.describedField(n, name, value, []int{index}, field.Type())
 		if !ok {
 			selected = l.flatField(n, name, selected, []int{index}, field.Type())
 		}
-		value = l.ownHandles(selected, n)
+		value = l.ownHandles(l.storedField(n, field, selected), n)
 	}
 	return value
-}
-
-// inArchetype reports whether the current archetype stores field or, when it is
-// an embedded struct, a part of it.
-func (l *lowerer) inArchetype(field *types.Var) bool {
-	if _, exists := l.archetypeFields[field]; exists {
-		return true
-	}
-	record, ok := field.Type().Underlying().(*types.Struct)
-	if !ok || !field.Embedded() {
-		return false
-	}
-	for part := range record.Fields() {
-		if l.inArchetype(part) {
-			return true
-		}
-	}
-	return false
 }
 
 // methodReceiver is the receiver that method, found at index in the type of
@@ -7015,7 +6950,7 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 	var result lowerValue
 	if resultType != nil && l.runtimeTypeOf(resultType).Slots != 0 {
 		result = l.allocZeroed("container.variant.result", resultType, call)
-		if binding, ok := l.entityBinding(resultType); ok && isPointerType(resultType) {
+		if binding, ok := l.entityBinding(resultType); ok {
 			result.entity = &entityReferenceValue{binding: binding}
 		}
 	}
@@ -7570,7 +7505,7 @@ func (l *lowerer) sortLinkedEntitiesCall(n *ast.CallExpr, doubly bool) lowerValu
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 	}
 	element := named.TypeArgs().At(0)
-	binding, exists := l.entityBinding(element)
+	binding, exists := l.archetype(element)
 	if !exists {
 		l.errorAt(n.Args[0], "linked entity sort target %s is not an archetype declared in %s mode", element, l.mode)
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -8067,7 +8002,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
-		binding, exists := l.entityBinding(target)
+		binding, exists := l.archetype(target)
 		if !ok || !exists {
 			l.errorAt(n, "ArchetypeID target %s is not an archetype declared in %s mode", target, l.mode)
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -8084,7 +8019,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
-		binding, exists := l.entityBinding(target)
+		binding, exists := l.archetype(target)
 		if !ok || !exists {
 			l.errorAt(n, "ArchetypeKey target %s is not an archetype declared in %s mode", target, l.mode)
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -8109,7 +8044,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
-		binding, exists := l.entityBinding(target)
+		binding, exists := l.archetype(target)
 		anyTarget := typeID(target) == rootID("AnyArchetype")
 		if !ok || (!exists && !anyTarget) {
 			l.errorAt(n, "CurrentEntityRef target %s is not an archetype declared in %s mode", target, l.mode)
@@ -8169,7 +8104,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
-		binding, exists := l.entityBinding(target)
+		binding, exists := l.archetype(target)
 		anyTarget := typeID(target) == rootID("AnyArchetype")
 		if !ok || (!exists && !anyTarget) {
 			l.errorAt(n, "EntityRefMatches target %s is not an archetype declared in %s mode", target, l.mode)
@@ -8221,7 +8156,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		if pointer, ok := types.Unalias(target).(*types.Pointer); ok {
 			target = pointer.Elem()
 		}
-		binding, exists := l.entityBinding(target)
+		binding, exists := l.archetype(target)
 		if !exists {
 			l.errorAt(n, "%s target %s is not an archetype declared in %s mode", operation, target, l.mode)
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -8270,16 +8205,17 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			return lowerValue{}
 		}
 		callArgs := []ir.Expr{ir.Const{Value: float64(binding.id)}}
+		fields := l.archetypeFields(n, args[0])
 		for _, field := range binding.declaration.Fields {
 			if field.Storage != "memory" {
 				continue
 			}
-			start, end := field.ReceiverOffset, field.ReceiverOffset+field.Size
-			if start < 0 || end > len(args[0].slots) {
+			value := fields[field.Object]
+			if len(value.slots) != field.Size {
 				l.errorAt(n, "Spawn data layout for %s is incomplete", binding.declaration.Name)
 				return lowerValue{}
 			}
-			callArgs = append(callArgs, args[0].slots[start:end]...)
+			callArgs = append(callArgs, value.slots...)
 		}
 		call := l.builder.RuntimeCall(resource.RuntimeFunctionSpawn, callArgs, ir.Type{Name: "void"}, false, sourcePos(l.pkg, n.Pos()))
 		_ = l.builder.Eval(call)
@@ -10500,6 +10436,10 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 		if n.Tok == token.DEC {
 			op = resource.RuntimeFunctionSubtract
 		}
+		if len(dst.slots) != 1 {
+			l.errorAt(n, "%s requires a scalar value", n.Tok)
+			return
+		}
 		src := lowerValue{type_: dst.type_, slots: []ir.Expr{ir.RuntimeCall{Function: op, Args: []ir.Expr{dst.slots[0], ir.Const{Value: 1}}, Result: irTypeOf(dst.type_), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}}}
 		l.store(dst, src, n)
 	case *ast.IfStmt:
@@ -12215,11 +12155,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	if resources != nil {
 		resourceIDs = resources.FieldIDs
 	}
-	archetypeFields := map[*types.Var]*FieldDeclaration{}
-	for _, field := range fields {
-		archetypeFields[field.Object] = field
-	}
-	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{fn: true}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypeFields: archetypeFields, archetypes: archetypes}
+	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{fn: true}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypes: archetypes}
 	entry := l.newBlock()
 	_ = builder.SetEntry(entry)
 	l.setCurrent(entry)
@@ -12231,24 +12167,18 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	l.prepareValueParameterUsage(frame, decl.Body)
 	l.frames = append(l.frames, frame)
 	if sig.Recv() != nil {
-		recv := l.alloc("receiver", sig.Recv().Type())
-		if len(fields) != 0 {
-			recv.slots = recv.slots[:0]
-			recv.places = recv.places[:0]
-			for _, field := range fields {
-				storage, read, write := archetypeStorageAccess(field.Storage, m, phase)
-				for offset := 0; offset < field.Size; offset++ {
-					place, err := builder.Memory(storage, ir.Const{}, 0, field.Offset+offset, read, write)
-					if err != nil {
-						l.errorAt(decl, "%v", err)
-						continue
-					}
-					recv.places = append(recv.places, place)
-					recv.slots = append(recv.slots, ir.Load{Place: place})
-				}
-			}
+		stored := make(map[*types.Var]*FieldDeclaration, len(fields))
+		for _, field := range fields {
+			stored[field.Object] = field
 		}
-		frame.vars[sig.Recv()] = recv
+		owner := sig.Recv().Type()
+		if pointer, ok := owner.(*types.Pointer); ok {
+			owner = pointer.Elem()
+		}
+		l.alloc("receiver", sig.Recv().Type())
+		receiver := l.currentEntity(decl, owner, stored)
+		receiver.type_ = sig.Recv().Type()
+		frame.vars[sig.Recv()] = receiver
 	}
 	if sig.Results().Len() == 1 {
 		frame.result = l.allocZeroed("result", sig.Results().At(0).Type(), decl)
@@ -12278,6 +12208,112 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 		return nil, l.usesPackageInitialization, runtimeErrs
 	}
 	return result, l.usesPackageInitialization, nil
+}
+
+// currentEntity is the current entity as a value of t, its archetype or a
+// struct embedded in it. It is laid out like any other value of t; a field
+// without a storage class has unstored places.
+func (l *lowerer) currentEntity(node ast.Node, t types.Type, stored map[*types.Var]*FieldDeclaration) lowerValue {
+	value := lowerValue{type_: t, slots: []ir.Expr{}, places: []ir.Place{}}
+	var fields []lowerValue
+	for field := range t.Underlying().(*types.Struct).Fields() {
+		var part lowerValue
+		if declaration := stored[field]; declaration != nil {
+			part = l.currentEntityField(node, declaration)
+		} else if isEmbeddedStruct(field) {
+			part = l.currentEntity(node, field.Type(), stored)
+		} else {
+			part = l.unstoredValue(field)
+		}
+		fields = append(fields, part)
+		value.slots = append(value.slots, part.slots...)
+		value.places = append(value.places, part.places...)
+	}
+	if l.containsAggregateDescriptor(t) {
+		value.aggregate = &aggregateValue{fields: fields}
+	}
+	return value
+}
+
+func (l *lowerer) currentEntityField(node ast.Node, field *FieldDeclaration) lowerValue {
+	storage, read, write := archetypeStorageAccess(field.Storage, l.mode, l.phase)
+	value := lowerValue{type_: field.Type, slots: make([]ir.Expr, field.Size), places: make([]ir.Place, field.Size)}
+	for offset := range field.Size {
+		place := l.memory(storage, ir.Const{}, 0, field.Offset+offset, read, write, node)
+		value.places[offset], value.slots[offset] = place, ir.Load{Place: place}
+	}
+	if field.PersistentKind == "interface" {
+		return l.archetypePersistentInterfaceValue(node, field, value)
+	}
+	if field.ContainerKind != "" {
+		_, key, element, _ := containerTypes(field.Type)
+		value.container = &containerValue{kind: field.ContainerKind, capacity: field.Capacity, stride: field.KeySize + field.ElementSize, keySize: field.KeySize, element: element, key: key, memoryStorage: storage, memoryBase: field.Offset + 1, memoryRead: read, memoryWrite: write}
+	}
+	return value
+}
+
+func isEmbeddedStruct(field *types.Var) bool {
+	_, ok := field.Type().Underlying().(*types.Struct)
+	return ok && field.Embedded() && !isContainerType(field.Type())
+}
+
+// unstoredValue is the value of an archetype field without a storage class.
+// Nothing can be assigned to it, so that a copy of it is zero.
+func (l *lowerer) unstoredValue(field *types.Var) lowerValue {
+	t := l.resolveType(field.Type())
+	size := l.runtimeTypeOf(types.NewArray(t, 1)).Slots
+	value := lowerValue{type_: t, slots: make([]ir.Expr, size), places: make([]ir.Place, size), nilPointer: isPointerType(t)}
+	for offset := range size {
+		value.slots[offset] = ir.Const{}
+		value.places[offset] = ir.MemoryPlace{Storage: "archetype field " + field.Name(), Index: ir.Const{}, Offset: offset}
+	}
+	return value
+}
+
+func isUnstored(place ir.Place) bool {
+	memory, ok := place.(ir.MemoryPlace)
+	return ok && !memory.Read && !memory.Write
+}
+
+// placeValue is what place holds.
+func placeValue(place ir.Place) ir.Expr {
+	if isUnstored(place) {
+		return ir.Const{}
+	}
+	return ir.Load{Place: place}
+}
+
+// storedField returns value, selected from field, unless field is an archetype
+// field without a storage class.
+func (l *lowerer) storedField(n ast.Node, field *types.Var, value lowerValue) lowerValue {
+	if isEmbeddedStruct(field) || !slices.ContainsFunc(value.places, isUnstored) {
+		return value
+	}
+	l.errorAt(n, "archetype field %s has no storage class; tag the field itself, for example with `archetype:\"memory\"`", field.Name())
+	return l.newDescriptorCell("unstored", value.type_, n)
+}
+
+// archetypeFields maps the fields of an archetype value, with those of its base
+// and mixins, to their values.
+func (l *lowerer) archetypeFields(n ast.Node, value lowerValue) map[*types.Var]lowerValue {
+	result := map[*types.Var]lowerValue{}
+	var visit func(lowerValue)
+	visit = func(value lowerValue) {
+		record := types.Unalias(l.resolveType(value.type_)).Underlying().(*types.Struct)
+		for index := range record.NumFields() {
+			field := record.Field(index)
+			part, ok := l.describedField(n, field.Name(), value, []int{index}, field.Type())
+			if !ok {
+				part = l.flatField(n, field.Name(), part, []int{index}, field.Type())
+			}
+			result[field] = part
+			if isEmbeddedStruct(field) {
+				visit(part)
+			}
+		}
+	}
+	visit(value)
+	return result
 }
 
 func archetypeStorageAccess(storage string, m mode.Mode, phase string) (string, bool, bool) {

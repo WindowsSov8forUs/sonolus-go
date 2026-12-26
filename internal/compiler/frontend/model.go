@@ -147,7 +147,6 @@ type FieldDeclaration struct {
 	Default        float64
 	Type           types.Type
 	Object         *types.Var
-	ReceiverOffset int
 	ContainerKind  string
 	Capacity       int
 	KeySize        int

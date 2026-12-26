@@ -158,6 +158,7 @@ var jsParityCases = []struct {
 	{"EmbeddedMixins", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 50, 8: 3}},
 	{"EmbeddedMemory", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 52, 9: 4}},
 	{"EmbeddedPromoted", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 35, 7: 2, 8: 3}},
+	{"MixinValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 79, 7: 36, 8: 79, 9: 36, 10: 100}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
@@ -305,6 +306,28 @@ func TestExportedFieldsHaveNoCapacityLimit(t *testing.T) {
 		}
 		if seen != 2 {
 			t.Fatalf("%s: %d archetypes with Terminate, want 2", level, seen)
+		}
+	}
+}
+
+func TestSpawnData(t *testing.T) {
+	for _, level := range allLevels {
+		artifacts, err := NewCompiler(Options{Optimization: level}, "./testdata/spawndata").Compile(mode.ModePlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, archetype := range artifacts.Play.Archetypes {
+			if archetype.Name != "Spawner" {
+				continue
+			}
+			result, err := simexec.Execute(artifacts.Play.Nodes, archetype.Preprocess.Index, simexec.Request{ROM: artifacts.ROM})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The memory fields of the base come first, as in the archetype's own layout.
+			if want := []float64{1, 2, 3, 4, 5}; len(result.Effects) != 1 || !reflect.DeepEqual(result.Effects[0].Arguments[1:], want) {
+				t.Errorf("%s: effects = %+v, want one Spawn with data %v", level, result.Effects, want)
+			}
 		}
 	}
 }

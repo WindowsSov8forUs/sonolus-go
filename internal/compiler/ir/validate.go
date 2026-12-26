@@ -408,8 +408,11 @@ func validatePlace(place Place, fn *Function) error {
 			return fmt.Errorf("indexed local place %d:%d index: %w", p.ID, p.Offset, err)
 		}
 	case MemoryPlace:
-		if p.Storage == "" || p.Offset < 0 || p.Stride < 0 || (!p.Read && !p.Write) {
+		if p.Storage == "" || p.Offset < 0 || p.Stride < 0 {
 			return fmt.Errorf("memory place has an invalid semantic layout")
+		}
+		if !p.Read && !p.Write {
+			return fmt.Errorf("%s has no storage class", p.Storage)
 		}
 		if err := validateExpr(p.Index, fn); err != nil {
 			return fmt.Errorf("%s memory index: %w", p.Storage, err)

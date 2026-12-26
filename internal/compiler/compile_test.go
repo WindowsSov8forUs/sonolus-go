@@ -1454,6 +1454,13 @@ func TestContainersRejectDescriptors(t *testing.T) {
 	}
 }
 
+func TestArchetypeFieldRequiresStorageClass(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidarchetypefield")
+	if err == nil || strings.Count(err.Error(), "has no storage class") != 4 || strings.Count(err.Error(), "\n") != 3 {
+		t.Fatalf("want 4 errors and no others, got: %v", err)
+	}
+}
+
 func TestSpawnRejectsUndeclaredArchetype(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidspawn")
 	if err == nil || !strings.Contains(err.Error(), "is not an archetype declared in play mode") {

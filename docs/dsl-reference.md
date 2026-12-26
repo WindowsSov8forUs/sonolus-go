@@ -231,7 +231,7 @@ type TapNote struct {
 }
 ```
 
-structural mixin 按匿名嵌入位置递归、深度优先展开其中带 storage tag 的字段，promoted callback 在每个使用它的具体 Archetype 和模式中分别校验与 lowering；未带 storage tag 的普通字段不进入 runtime layout。同一个 mixin 可被不同 Archetype 或不同模式复用，但同一具体 Archetype 中不得经多条嵌入路径重复出现。mixin 不进入 Archetype declaration 或 MRO，不取得 runtime ID/key，不继承 callback order，也不能作为 `EntityRef[T]`、`CurrentEntityRef[T]`、`ArchetypeID[T]` 或 `ArchetypeKey[T]` 的 Archetype 目标。需要这些 runtime 类型关系时仍应使用当前模式的 `archetype:"base"` 单继承。
+structural mixin 按匿名嵌入位置递归、深度优先展开其中带 storage tag 的字段，promoted callback 在每个使用它的具体 Archetype 和模式中分别校验与 lowering；未带 storage tag 的普通字段不进入 runtime layout：写入它或直接读取它都会报编译错误，整体复制后或经指针读到的是零值；tag 要写在字段自己身上，写在匿名嵌入的 struct 上不算。mixin 和基类同时也是普通的值：可以整体读写、取地址、传给函数，也可以在别处当普通 struct 使用。同一个 mixin 可被不同 Archetype 或不同模式复用，但同一具体 Archetype 中不得经多条嵌入路径重复出现。mixin 不进入 Archetype declaration 或 MRO，不取得 runtime ID/key，不继承 callback order，也不能作为 `EntityRef[T]`、`CurrentEntityRef[T]`、`ArchetypeID[T]` 或 `ArchetypeKey[T]` 的 Archetype 目标。需要这些 runtime 类型关系时仍应使用当前模式的 `archetype:"base"` 单继承。
 
 只作为字段/callback 模板而不进入 EngineData 的基类使用 `archetype:"abstract"`：
 

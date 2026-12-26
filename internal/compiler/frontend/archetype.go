@@ -188,7 +188,6 @@ type archetypeFieldCollector struct {
 	mode            mode.Mode
 	result          *ArchetypeDeclaration
 	offsets         map[string]int
-	receiverOffset  int
 	external        map[string]bool
 	mixins          map[*types.Named]string
 	errs            []error
@@ -241,6 +240,9 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 			}
 			mixin, ok := types.Unalias(field.Type()).(*types.Named)
 			if !ok || field.Type() != mixin {
+				continue
+			}
+			if _, ok := mixin.Underlying().(*types.Struct); !ok {
 				continue
 			}
 			if _, marker, _ := primaryDeclarationMarker(mixin); marker {
@@ -373,9 +375,8 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 			def = value
 		}
 	}
-	declaration := &FieldDeclaration{GoName: field.Name(), SourcePath: fieldPath, ExternalName: externalName, ExternalNames: externalNames, Storage: storage, Offset: c.offsets[offsetStorage], Size: size, Default: def, Type: field.Type(), Object: field, ReceiverOffset: c.receiverOffset, ContainerKind: containerKind, Capacity: capacity, KeySize: keySize, ElementSize: elementSize, PersistentKind: persistentKind}
+	declaration := &FieldDeclaration{GoName: field.Name(), SourcePath: fieldPath, ExternalName: externalName, ExternalNames: externalNames, Storage: storage, Offset: c.offsets[offsetStorage], Size: size, Default: def, Type: field.Type(), Object: field, ContainerKind: containerKind, Capacity: capacity, KeySize: keySize, ElementSize: elementSize, PersistentKind: persistentKind}
 	c.result.Fields = append(c.result.Fields, declaration)
-	c.receiverOffset += size
 	if storage == "imported" {
 		for index, name := range externalNames {
 			c.result.Imports = append(c.result.Imports, resource.EngineDataArchetypeImport{Name: resource.EngineArchetypeDataName(name), Index: c.offsets[offsetStorage] + index, Def: def})
@@ -443,7 +444,6 @@ func resolveArchetypeInheritance(declarations []*ArchetypeDeclaration) []error {
 
 func inheritArchetypeLayout(derived, base *ArchetypeDeclaration, errs *[]error) bool {
 	offsets := map[string]int{"data": 0, "memory": 0, "shared": 0, "exported": 0}
-	receiverOffset := 0
 	external := map[string]bool{}
 	fields := make([]*FieldDeclaration, 0, len(base.Fields)+len(derived.Fields))
 	appendField := func(source *FieldDeclaration, inherited bool) {
@@ -453,9 +453,7 @@ func inheritArchetypeLayout(derived, base *ArchetypeDeclaration, errs *[]error) 
 			storage = "data"
 		}
 		field.Offset = offsets[storage]
-		field.ReceiverOffset = receiverOffset
 		fields = append(fields, &field)
-		receiverOffset += field.Size
 		offsets[storage] += field.Size
 		if field.Storage == "imported" || field.Storage == "exported" {
 			for _, name := range field.ExternalNames {
