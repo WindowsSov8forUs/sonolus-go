@@ -1370,7 +1370,12 @@ func (l *lowerer) callTypeArgument(call *ast.CallExpr, index int) (types.Type, b
 func staticCallFingerprint(args []callArgument) (string, bool) {
 	var result strings.Builder
 	for _, argument := range args {
-		if argument.callable != nil || isContainerValue(argument.value) || argument.value.entity != nil || argument.value.variadic != nil {
+		if argument.value.variadic != nil {
+			// "f(values...)" passes the same elements again.
+			fmt.Fprintf(&result, "%p;", argument.value.variadic)
+			continue
+		}
+		if argument.callable != nil || isContainerValue(argument.value) || argument.value.entity != nil {
 			return "", false
 		}
 		for _, slot := range argument.value.slots {
@@ -3452,7 +3457,8 @@ func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, ar
 	}
 	l.bind(object, lowerValue{type_: parameterType, variadic: variadic})
 	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
-	if len(args) == 0 || isFunctionType(element) || isContainerType(element) || l.containsEntityView(element) || !descriptor && !l.frames[len(l.frames)-1].mutableValues[object] {
+	_, functions := callableArrayType(element)
+	if len(args) == 0 || functions || isFunctionType(element) || isContainerType(element) || l.containsEntityView(element) || !descriptor && !l.frames[len(l.frames)-1].mutableValues[object] {
 		return
 	}
 	array := l.newDescriptorCell(object.Name(), types.NewArray(element, int64(len(args))), node)
@@ -5637,17 +5643,7 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 				l.errorAt(argument, "ellipsis expansion requires a variadic helper parameter")
 				continue
 			}
-			if value.variadic.array != nil {
-				args = append(args, callArgument{value: value})
-				continue
-			}
-			for index, element := range value.variadic.elements {
-				if isFunctionType(value.variadic.element) {
-					args = append(args, callArgument{callable: value.variadic.callables[index]})
-				} else {
-					args = append(args, callArgument{value: l.materializeVar("call.arg", element, argument)})
-				}
-			}
+			args = append(args, callArgument{value: value})
 			continue
 		}
 		if isFunctionType(l.pkg.TypesInfo.TypeOf(argument)) || l.pkg.TypesInfo.Types[argument].IsNil() && isFunctionType(l.parameterType(call, i)) {

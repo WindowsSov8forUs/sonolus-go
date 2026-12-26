@@ -148,6 +148,7 @@ var jsParityCases = []struct {
 	{"DistinctFunctions", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 50, 7: 5213, 8: 257}},
 	{"DeferredArguments", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 6, 8: 3, 9: 3, 10: 3}},
 	{"VariadicFunctions", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 410, 8: 7}},
+	{"ForwardedArguments", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 15, 7: 1, 8: 6}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

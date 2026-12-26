@@ -2713,3 +2713,29 @@ func (v *VariadicFunctions) UpdateSequential() {
 		}
 	}(func(x float64) { Mem.O1 = x }, func(x float64) { Mem.O2 = x })
 }
+
+type ForwardedArguments struct {
+	play.Archetype `archetype:"name=ForwardedArguments"`
+}
+
+// "f(values...)" shares the elements with the caller, whatever their type.
+func (*ForwardedArguments) UpdateSequential() {
+	Mem.O0 = forwarded(3, 1, 2)
+	func(parts ...*SharedPart) {
+		func(parts ...*SharedPart) { parts[0] = parts[1] }(parts...)
+		if parts[0] == parts[1] {
+			Mem.O1 = 1
+		}
+	}(sharedPart(1), sharedPart(2))
+	func(tables ...[2]func(float64) float64) {
+		func(tables ...[2]func(float64) float64) { tables[0][0] = tables[0][1] }(tables...)
+		Mem.O2 = tables[0][0](Mem.A0)
+	}([2]func(float64) float64{math.Abs, func(x float64) float64 { return x * 2 }})
+}
+
+func forwarded(count int, values ...float64) float64 {
+	if count == 0 {
+		return values[0]*10 + values[1]
+	}
+	return forwarded(count-1, values...) + 1
+}
