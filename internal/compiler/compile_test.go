@@ -1886,6 +1886,13 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 	}
 }
 
+func TestUnsupportedFunctionAssignmentsAreRejected(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionassignment")
+	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 9 {
+		t.Fatalf("want 9 errors, got: %v", err)
+	}
+}
+
 func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
 	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 12} {
 		_, err := parseMode(mode.ModePlay, "./testdata/"+name)

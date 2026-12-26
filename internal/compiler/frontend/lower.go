@@ -205,9 +205,13 @@ func (l *lowerer) copyCallableArray(name string, source lowerValue, node ast.Nod
 	return result
 }
 
+func (l *lowerer) rejectFunctionAssignment(node ast.Node) {
+	l.errorAt(node, "a function can only be assigned in a statement of its own, to a local variable or an element of a local array")
+}
+
 func (l *lowerer) storeCallableArrayElement(array lowerValue, index lowerValue, callable *staticCallable, node ast.Node) {
 	if array.callableArray == nil || len(index.slots) != 1 {
-		l.errorAt(node, "callable array element assignment requires a scalar index")
+		l.rejectFunctionAssignment(node)
 		return
 	}
 	if array.callableArray.immutable {
@@ -3487,6 +3491,14 @@ func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, ar
 		variadic.elements[index] = part
 	}
 	variadic.array = &array
+}
+
+// isFunctionTarget reports whether target holds a function or an array of
+// functions. These have no slots, so an ordinary store would do nothing.
+func (l *lowerer) isFunctionTarget(target ast.Expr) bool {
+	t := l.resolveType(l.pkg.TypesInfo.TypeOf(target))
+	_, array := callableArrayType(t)
+	return array || isFunctionType(t)
 }
 
 func isFunctionType(t types.Type) bool {
@@ -11276,6 +11288,10 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if skipStore[i] {
 			continue
 		}
+		if newObjects[i] == nil && l.isFunctionTarget(lhs) {
+			l.rejectFunctionAssignment(lhs)
+			continue
+		}
 		if identifier, ok := lhs.(*ast.Ident); ok {
 			object := l.pkg.TypesInfo.ObjectOf(identifier)
 			if object == nil {
@@ -11961,7 +11977,9 @@ func (l *lowerer) assignRangeValues(targets []ast.Expr, op token.Token, values [
 }
 
 func (l *lowerer) storeRangeValue(destination, value lowerValue, target ast.Expr) {
-	if destination.aggregateLoad != nil {
+	if l.isFunctionTarget(target) {
+		l.rejectFunctionAssignment(target)
+	} else if destination.aggregateLoad != nil {
 		l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
 	} else if destination.aggregate != nil || destination.interface_ != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
 		l.storeDescriptor(destination, value, target)

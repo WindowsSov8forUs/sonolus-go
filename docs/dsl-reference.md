@@ -382,6 +382,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 
 - 可逃逸或存储的通用 runtime interface 对象、反射、goroutine、channel，以及需要动态栈的重复 `defer`。
 - 动态递归、重复递归状态、runtime-created closure、函数值逃逸到 aggregate/interface/storage。
+- 在多重赋值、`range` 或可变参数的元素里给函数重新赋值，例如 `f, g = g, f`、`fs[0], fs[1] = fs[1], fs[0]`。函数只能用单独一条赋值语句，存进局部变量或局部定长数组的元素。
 - 普通运行时 slice/map/string 操作和未登记 builtin。
 - 无法枚举有限 backing/target 集合的动态容器或调用，以及容器 descriptor 向 runtime storage 的逃逸。
 - `VarArray`、`ArrayMap`、`ArraySet` 的元素或 key 里含有 pointer、interface、函数或另一个容器。请改存值、数组下标或 `EntityRef`；`EntityRef.Get()` 得到的 view 保存的是实体编号，可以放进容器。
