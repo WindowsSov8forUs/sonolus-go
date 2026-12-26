@@ -3076,3 +3076,21 @@ func (*EntityViewResults) UpdateSequential() {
 	view.X += 10
 	Mem.O0, Mem.O1, Mem.O2 = stocked(1).X, stocked(2).X, rest
 }
+
+type DefineOrder struct {
+	play.Archetype `archetype:"name=DefineOrder"`
+}
+
+// := with a variable that already exists assigns to it, in the order of =.
+func (*DefineOrder) UpdateSequential() {
+	first, second := plainPart{Mem.A0}, plainPart{Mem.A1}
+	left, right := &first, &second
+	left, right, step := right, left, 10.0
+	left.X += step
+	right.X += step * 2
+	Mem.O0, Mem.O1 = first.X, second.X
+	owner := ownership{&first, 1}
+	owner, before := ownership{&second, 2}, owner
+	before.Part.X += 100
+	Mem.O2, Mem.O3 = first.X, before.Count*10+owner.Count
+}

@@ -160,6 +160,7 @@ var jsParityCases = []struct {
 	{"EmbeddedPromoted", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 35, 7: 2, 8: 3}},
 	{"MixinValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 79, 7: 36, 8: 79, 9: 36, 10: 100}},
 	{"EntityViewResults", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 15, 8: 3}},
+	{"DefineOrder", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 23, 7: 15, 8: 123, 9: 12}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

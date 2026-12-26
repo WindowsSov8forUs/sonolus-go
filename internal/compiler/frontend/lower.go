@@ -11205,22 +11205,16 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 	skipStore := make([]bool, len(n.Lhs))
 	newObjects := make([]types.Object, len(n.Lhs))
 	for i, lhs := range n.Lhs {
-		if id, ok := lhs.(*ast.Ident); ok && id.Name == "_" {
+		identifier, ok := lhs.(*ast.Ident)
+		switch {
+		case ok && identifier.Name == "_":
 			skipStore[i] = true
-			continue
-		}
-		if id, ok := lhs.(*ast.Ident); ok && n.Tok == token.DEFINE {
-			obj := l.pkg.TypesInfo.Defs[id]
-			if obj == nil {
-				destinations[i] = l.operand(id)
-				continue
-			}
-			newObjects[i] = obj
-		} else if _, ok := lhs.(*ast.Ident); !ok {
-			destinations[i] = l.operand(lhs)
-		} else {
+		case ok:
 			// Identifier destinations have no evaluation side effects. Resolve
 			// them after the RHS so container assignments can rebind backing.
+			newObjects[i] = l.pkg.TypesInfo.Defs[identifier]
+		default:
+			destinations[i] = l.operand(lhs)
 		}
 	}
 	var values []lowerValue
@@ -11256,7 +11250,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			}
 			if len(n.Lhs) > 1 {
 				values[i] = l.materialize("assignment.rhs", values[i], rhs)
-				if n.Tok == token.ASSIGN && i > 0 {
+				if i > 0 {
 					values[i] = l.detachTargets("assignment.rhs", values[i], n.Lhs[:i], destinations[:i], rhs)
 					if values[i].aggregate != nil && !isPointerType(values[i].type_) {
 						values[i] = l.copyAggregate("assignment.rhs", values[i], rhs)
@@ -11275,10 +11269,8 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		l.errorAt(n, "multiple assignment requires one value per target or one statically typed multi-value result")
 		return
 	}
-	if n.Tok == token.ASSIGN {
-		for i := 1; i < len(n.Lhs); i++ {
-			destinations[i] = l.detachDestination(destinations[i], n.Lhs[:i], destinations[:i], n.Lhs[i])
-		}
+	for i := 1; i < len(n.Lhs); i++ {
+		destinations[i] = l.detachDestination(destinations[i], n.Lhs[:i], destinations[:i], n.Lhs[i])
 	}
 	for i, object := range newObjects {
 		if object == nil {
