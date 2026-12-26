@@ -151,6 +151,7 @@ var jsParityCases = []struct {
 	{"ForwardedArguments", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 15, 7: 1, 8: 6}},
 	{"AssignedContainers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 55, 7: 5, 8: 5, 9: 3}},
 	{"GenericElements", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 15, 7: 52}},
+	{"ReusedParameters", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 50, 7: 3}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

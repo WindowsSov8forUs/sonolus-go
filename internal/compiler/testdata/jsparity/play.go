@@ -2813,3 +2813,18 @@ func movedElement[T any](values [2]T) T {
 	values[0] = values[1]
 	return values[0]
 }
+
+type ReusedParameters struct {
+	play.Archetype `archetype:"name=ReusedParameters"`
+}
+
+// ":=" can assign a parameter. The variable of the caller stays as it was.
+func (*ReusedParameters) UpdateSequential() {
+	near, far := plainPart{Mem.A0}, plainPart{Mem.A1}
+	part := &near
+	Mem.O0 = func(part *plainPart) float64 {
+		part, scale := &far, 10.0
+		return part.X * scale
+	}(part)
+	Mem.O1 = part.X
+}

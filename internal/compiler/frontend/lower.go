@@ -1652,11 +1652,10 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 		case *ast.AssignStmt:
 			for _, target := range node.Lhs {
 				markMutable(target)
-				if node.Tok == token.ASSIGN {
-					if identifier, ok := target.(*ast.Ident); ok {
-						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
-							frame.reboundValues[object] = true
-						}
+				// ":=" also assigns the variables that exist already.
+				if identifier, ok := target.(*ast.Ident); ok && frame.pkg.TypesInfo.Defs[identifier] == nil {
+					if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
+						frame.reboundValues[object] = true
 					}
 				}
 			}
