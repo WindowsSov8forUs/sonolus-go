@@ -12175,7 +12175,6 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 		if pointer, ok := owner.(*types.Pointer); ok {
 			owner = pointer.Elem()
 		}
-		l.alloc("receiver", sig.Recv().Type())
 		receiver := l.currentEntity(decl, owner, stored)
 		receiver.type_ = sig.Recv().Type()
 		frame.vars[sig.Recv()] = receiver
