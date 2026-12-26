@@ -2633,3 +2633,41 @@ func (c *CopiedFunctions) UpdateSequential() {
 	Mem.O0, Mem.O1 = kept(), twice()
 	Mem.O2, Mem.O3 = read(0), first(0)
 }
+
+type DistinctFunctions struct {
+	play.Archetype `archetype:"name=DistinctFunctions"`
+}
+
+// Functions that differ only in the function or the container they keep are
+// different functions.
+func (d *DistinctFunctions) UpdateSequential() {
+	twice := func(step func(float64) float64) func(float64) float64 {
+		return func(x float64) float64 { return step(step(x)) }
+	}
+	add := func(x float64) float64 { return x + Mem.A0 }
+	near, far := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	change := twice(add)
+	values := near.Values()
+	order := near.Values()
+	if Mem.A1 > Mem.A0 {
+		change = twice(func(x float64) float64 { return x * Mem.A1 })
+		values = far.Values()
+		order = near.ValuesReversed()
+	}
+	Mem.O0 = change(2)
+	digits := 0.0
+	for value := range values {
+		digits = digits*10 + value
+	}
+	for value := range order {
+		digits = digits*10 + value
+	}
+	Mem.O1 = digits
+	// Every pass stores the same function.
+	totals := 0.0
+	for range 2 {
+		totals = totals*10 + change(1)
+		change = twice(add)
+	}
+	Mem.O2 = totals
+}

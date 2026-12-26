@@ -3285,6 +3285,12 @@ func cloneCallableBindings(values map[types.Object]*staticCallable) map[types.Ob
 }
 
 func sameCallable(left, right *staticCallable) bool {
+	return sameCallableWithin(left, right, map[[2]*staticCallable]bool{})
+}
+
+// sameCallableWithin takes the pairs in compared, which it is asked about again
+// inside themselves, for equal.
+func sameCallableWithin(left, right *staticCallable, compared map[[2]*staticCallable]bool) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
@@ -3292,6 +3298,26 @@ func sameCallable(left, right *staticCallable) bool {
 		return true
 	}
 	if left.tag.type_ != nil || right.tag.type_ != nil {
+		return false
+	}
+	pair := [2]*staticCallable{left, right}
+	if compared[pair] {
+		return true
+	}
+	compared[pair] = true
+	if !reflect.DeepEqual(left.iterator, right.iterator) || !reflect.DeepEqual(left.streamIter, right.streamIter) || !reflect.DeepEqual(left.touchIter, right.touchIter) {
+		return false
+	}
+	captured := func(left, right *staticCallable) bool {
+		if left == nil || right == nil || left.tag.type_ == nil || right.tag.type_ == nil {
+			return sameCallableWithin(left, right, compared)
+		}
+		// Two function variables, the same one when it was captured twice.
+		return left == right || reflect.DeepEqual(left.tag, right.tag) && slices.EqualFunc(left.alternatives, right.alternatives, func(left, right *staticCallable) bool {
+			return sameCallableWithin(left, right, compared)
+		})
+	}
+	if !maps.EqualFunc(left.callables, right.callables, captured) {
 		return false
 	}
 	if left.identity != "" || right.identity != "" {
