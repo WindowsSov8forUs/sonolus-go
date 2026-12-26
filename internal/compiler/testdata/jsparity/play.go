@@ -2671,3 +2671,28 @@ func (d *DistinctFunctions) UpdateSequential() {
 	}
 	Mem.O2 = totals
 }
+
+type DeferredArguments struct {
+	play.Archetype `archetype:"name=DeferredArguments"`
+	Kept           float64 `archetype:"memory"`
+}
+
+// The arguments of a deferred call are evaluated at the defer statement.
+func (d *DeferredArguments) UpdateSequential() {
+	near, far := plainPart{Mem.A0}, plainPart{Mem.A1}
+	part := &near
+	read := near.twice
+	pair := pairOf(Mem.A0, 1)
+	kept := backed{Part: &paired{Mem.A0, 1}}
+	defer func(part *plainPart, read func() float64, pair sonolus.VarArray[float64], kept backed) {
+		Mem.O0, Mem.O1 = part.X, read()
+		Mem.O2, Mem.O3 = pair.Get(0), kept.Part.X
+	}(part, read, pair, kept)
+	d.Kept = Mem.A1
+	defer func(d *DeferredArguments) { Mem.O4 = d.Kept }(d)
+	d.Kept = Mem.A0
+	part = &far
+	read = far.twice
+	pair = pairOf(Mem.A1, 2)
+	kept.Part = &paired{Mem.A1, 2}
+}

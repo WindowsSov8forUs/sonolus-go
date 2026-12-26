@@ -5662,6 +5662,30 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 	return args
 }
 
+// copyArgument gives an argument that is used later its own copy of the variable
+// it comes from.
+func (l *lowerer) copyArgument(name string, argument callArgument, node ast.Node) callArgument {
+	switch value := argument.value; {
+	case argument.callable != nil:
+		if argument.callable.tag.type_ != nil && !argument.callable.frozenTag {
+			argument.callable = l.newCallableCell(name, argument.callable, node)
+		}
+	case value.callableArray != nil:
+		argument.value = l.copyCallableArray(name, value, node)
+	case value.pointer != nil || value.persistentPointer != nil:
+		argument.value = l.copyPointerValue(name, value, node)
+	case value.aggregatePointer != nil:
+		argument.value = l.copyAggregatePointerValue(name, value, node)
+	case value.entity != nil:
+		argument.value = l.allocEntityView(name, value, node)
+	case isContainerValue(value):
+		argument.value = l.copyContainerValue(name, value, node)
+	case value.aggregate != nil && !isPointerType(value.type_):
+		argument.value = l.copyAggregateVar(name, value, node)
+	}
+	return argument
+}
+
 // parameterType returns the type of the parameter that takes an argument of call.
 func (l *lowerer) parameterType(call *ast.CallExpr, argument int) types.Type {
 	signature, ok := l.resolveType(l.pkg.TypesInfo.TypeOf(call.Fun)).Underlying().(*types.Signature)
@@ -10430,6 +10454,9 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 		deferred.call = n.Call
 		deferred.callable = l.newCallableCell("defer.target", callable, n.Call.Fun)
 		deferred.args = l.userCallArguments(n.Call, nil)
+		for index, argument := range deferred.args {
+			deferred.args[index] = l.copyArgument("defer.argument", argument, n.Call)
+		}
 		deferred.pkg = l.pkg
 		l.store(deferred.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
 	case *ast.ReturnStmt:
