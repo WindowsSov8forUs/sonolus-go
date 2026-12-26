@@ -2793,3 +2793,23 @@ func assignedList(count int, lists ...sonolus.VarArray[float64]) float64 {
 	assignedList(count-1, lists...)
 	return lists[0].Get(0)
 }
+
+type GenericElements struct {
+	play.Archetype `archetype:"name=GenericElements"`
+}
+
+// The elements of a generic array can be functions.
+func (*GenericElements) UpdateSequential() {
+	Mem.O0 = movedElement([2]func(float64) float64{math.Abs, func(x float64) float64 { return x * Mem.A1 }})(Mem.A0)
+	near, far := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	digits := 0.0
+	for value := range movedElement([2]func(func(float64) bool){near.Values(), far.Values()}) {
+		digits = digits*10 + value
+	}
+	Mem.O1 = digits
+}
+
+func movedElement[T any](values [2]T) T {
+	values[0] = values[1]
+	return values[0]
+}

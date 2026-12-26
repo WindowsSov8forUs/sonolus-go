@@ -11052,10 +11052,14 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		}
 		return
 	}
-	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && isFunctionType(l.pkg.TypesInfo.TypeOf(n.Lhs[0])) {
+	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && isFunctionType(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Lhs[0]))) {
 		if indexed, ok := n.Lhs[0].(*ast.IndexExpr); ok {
 			array := l.expr(indexed.X)
 			index := l.expr(indexed.Index)
+			if array.callableArray == nil {
+				l.rejectFunctionAssignment(n)
+				return
+			}
 			callable, callableOK := l.staticCallable(n.Rhs[0])
 			if !callableOK {
 				l.errorAt(n.Rhs[0], "function assignment requires a statically finite callable target")
