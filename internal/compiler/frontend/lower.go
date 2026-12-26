@@ -205,9 +205,13 @@ func (l *lowerer) copyCallableArray(name string, source lowerValue, node ast.Nod
 	return result
 }
 
+func (l *lowerer) rejectFunctionAssignment(node ast.Node) {
+	l.errorAt(node, "a function can only be assigned in a statement of its own, to a local variable or an element of a local array")
+}
+
 func (l *lowerer) storeCallableArrayElement(array lowerValue, index lowerValue, callable *staticCallable, node ast.Node) {
 	if array.callableArray == nil || len(index.slots) != 1 {
-		l.errorAt(node, "callable array element assignment requires a scalar index")
+		l.rejectFunctionAssignment(node)
 		return
 	}
 	if array.callableArray.immutable {
@@ -1370,7 +1374,12 @@ func (l *lowerer) callTypeArgument(call *ast.CallExpr, index int) (types.Type, b
 func staticCallFingerprint(args []callArgument) (string, bool) {
 	var result strings.Builder
 	for _, argument := range args {
-		if argument.callable != nil || isContainerValue(argument.value) || argument.value.entity != nil || argument.value.variadic != nil {
+		if argument.value.variadic != nil {
+			// "f(values...)" passes the same elements again.
+			fmt.Fprintf(&result, "%p;", argument.value.variadic)
+			continue
+		}
+		if argument.callable != nil || isContainerValue(argument.value) || argument.value.entity != nil {
 			return "", false
 		}
 		for _, slot := range argument.value.slots {
@@ -1654,9 +1663,10 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 		case *ast.RangeStmt:
 			if node.Tok == token.ASSIGN {
 				for _, target := range []ast.Expr{node.Key, node.Value} {
+					markMutable(target)
 					if identifier, ok := target.(*ast.Ident); ok && identifier.Name != "_" {
 						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
-							frame.mutableValues[object], frame.reboundValues[object] = true, true
+							frame.reboundValues[object] = true
 						}
 					}
 				}
@@ -3285,6 +3295,12 @@ func cloneCallableBindings(values map[types.Object]*staticCallable) map[types.Ob
 }
 
 func sameCallable(left, right *staticCallable) bool {
+	return sameCallableWithin(left, right, map[[2]*staticCallable]bool{})
+}
+
+// sameCallableWithin takes the pairs in compared, which it is asked about again
+// inside themselves, for equal.
+func sameCallableWithin(left, right *staticCallable, compared map[[2]*staticCallable]bool) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
@@ -3292,6 +3308,26 @@ func sameCallable(left, right *staticCallable) bool {
 		return true
 	}
 	if left.tag.type_ != nil || right.tag.type_ != nil {
+		return false
+	}
+	pair := [2]*staticCallable{left, right}
+	if compared[pair] {
+		return true
+	}
+	compared[pair] = true
+	if !reflect.DeepEqual(left.iterator, right.iterator) || !reflect.DeepEqual(left.streamIter, right.streamIter) || !reflect.DeepEqual(left.touchIter, right.touchIter) {
+		return false
+	}
+	captured := func(left, right *staticCallable) bool {
+		if left == nil || right == nil || left.tag.type_ == nil || right.tag.type_ == nil {
+			return sameCallableWithin(left, right, compared)
+		}
+		// Two function variables, the same one when it was captured twice.
+		return left == right || reflect.DeepEqual(left.tag, right.tag) && slices.EqualFunc(left.alternatives, right.alternatives, func(left, right *staticCallable) bool {
+			return sameCallableWithin(left, right, compared)
+		})
+	}
+	if !maps.EqualFunc(left.callables, right.callables, captured) {
 		return false
 	}
 	if left.identity != "" || right.identity != "" {
@@ -3420,13 +3456,23 @@ func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, ar
 	}
 	slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
 	element := l.resolveType(slice.Elem())
+	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
+	_, functions := callableArrayType(element)
+	assigned := l.frames[len(l.frames)-1].mutableValues[object]
+	stored := len(args) != 0 && !isFunctionType(element) && !functions && !isContainerType(element) && !l.containsEntityView(element) && (descriptor || assigned)
 	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args))}
 	for index, arg := range args {
+		if isContainerValue(arg.value) && assigned {
+			// Unlike copyArgument, this does not note which container it is: an
+			// assignment to the element could not change that note.
+			arg.value = l.mergeContainerValue(l.newContainerCell(object.Name(), arg.value.type_, node), arg.value, node)
+		} else if !stored {
+			arg = l.copyArgument(object.Name(), arg, node)
+		}
 		variadic.elements[index], variadic.callables[index] = arg.value, arg.callable
 	}
 	l.bind(object, lowerValue{type_: parameterType, variadic: variadic})
-	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
-	if len(args) == 0 || isFunctionType(element) || isContainerType(element) || l.containsEntityView(element) || !descriptor && !l.frames[len(l.frames)-1].mutableValues[object] {
+	if !stored {
 		return
 	}
 	array := l.newDescriptorCell(object.Name(), types.NewArray(element, int64(len(args))), node)
@@ -3445,6 +3491,14 @@ func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, ar
 		variadic.elements[index] = part
 	}
 	variadic.array = &array
+}
+
+// isFunctionTarget reports whether target holds a function or an array of
+// functions. These have no slots, so an ordinary store would do nothing.
+func (l *lowerer) isFunctionTarget(target ast.Expr) bool {
+	t := l.resolveType(l.pkg.TypesInfo.TypeOf(target))
+	_, array := callableArrayType(t)
+	return array || isFunctionType(t)
 }
 
 func isFunctionType(t types.Type) bool {
@@ -5375,7 +5429,9 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 		return &staticCallable{literal: literal, pkg: l.pkg, captures: captures, callables: callables, substitutions: l.captureTypeSubstitutions()}, true
 	}
 	if indexed, ok := expr.(*ast.IndexExpr); ok {
-		if _, callableArray := callableArrayType(l.resolveType(l.pkg.TypesInfo.TypeOf(indexed.X))); callableArray {
+		collection := l.resolveType(l.pkg.TypesInfo.TypeOf(indexed.X))
+		_, callableArray := callableArrayType(collection)
+		if slice, ok := types.Unalias(collection).Underlying().(*types.Slice); callableArray || ok && isFunctionType(l.resolveType(slice.Elem())) {
 			value := l.expr(indexed)
 			return value.callable, value.callable != nil
 		}
@@ -5609,17 +5665,7 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 				l.errorAt(argument, "ellipsis expansion requires a variadic helper parameter")
 				continue
 			}
-			if value.variadic.array != nil {
-				args = append(args, callArgument{value: value})
-				continue
-			}
-			for index, element := range value.variadic.elements {
-				if isFunctionType(value.variadic.element) {
-					args = append(args, callArgument{callable: value.variadic.callables[index]})
-				} else {
-					args = append(args, callArgument{value: l.materializeVar("call.arg", element, argument)})
-				}
-			}
+			args = append(args, callArgument{value: value})
 			continue
 		}
 		if isFunctionType(l.pkg.TypesInfo.TypeOf(argument)) || l.pkg.TypesInfo.Types[argument].IsNil() && isFunctionType(l.parameterType(call, i)) {
@@ -5634,6 +5680,30 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 		args = append(args, callArgument{value: l.materializeVar("call.arg", l.expr(argument), argument)})
 	}
 	return args
+}
+
+// copyArgument gives an argument that is used later its own copy of the variable
+// it comes from.
+func (l *lowerer) copyArgument(name string, argument callArgument, node ast.Node) callArgument {
+	switch value := argument.value; {
+	case argument.callable != nil:
+		if argument.callable.tag.type_ != nil && !argument.callable.frozenTag {
+			argument.callable = l.newCallableCell(name, argument.callable, node)
+		}
+	case value.callableArray != nil:
+		argument.value = l.copyCallableArray(name, value, node)
+	case value.pointer != nil || value.persistentPointer != nil:
+		argument.value = l.copyPointerValue(name, value, node)
+	case value.aggregatePointer != nil:
+		argument.value = l.copyAggregatePointerValue(name, value, node)
+	case value.entity != nil:
+		argument.value = l.allocEntityView(name, value, node)
+	case isContainerValue(value):
+		argument.value = l.copyContainerValue(name, value, node)
+	case value.aggregate != nil && !isPointerType(value.type_):
+		argument.value = l.copyAggregateVar(name, value, node)
+	}
+	return argument
 }
 
 // parameterType returns the type of the parameter that takes an argument of call.
@@ -5751,6 +5821,9 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			_ = l.expr(n.Fun)
+			if len(l.errs) == 0 {
+				l.errorAt(n, "call requires a statically finite callable target")
+			}
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		l.errorAt(n, "callback call target must be a statically declared function")
@@ -10404,6 +10477,9 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 		deferred.call = n.Call
 		deferred.callable = l.newCallableCell("defer.target", callable, n.Call.Fun)
 		deferred.args = l.userCallArguments(n.Call, nil)
+		for index, argument := range deferred.args {
+			deferred.args[index] = l.copyArgument("defer.argument", argument, n.Call)
+		}
 		deferred.pkg = l.pkg
 		l.store(deferred.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
 	case *ast.ReturnStmt:
@@ -11212,6 +11288,10 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if skipStore[i] {
 			continue
 		}
+		if newObjects[i] == nil && l.isFunctionTarget(lhs) {
+			l.rejectFunctionAssignment(lhs)
+			continue
+		}
 		if identifier, ok := lhs.(*ast.Ident); ok {
 			object := l.pkg.TypesInfo.ObjectOf(identifier)
 			if object == nil {
@@ -11897,7 +11977,9 @@ func (l *lowerer) assignRangeValues(targets []ast.Expr, op token.Token, values [
 }
 
 func (l *lowerer) storeRangeValue(destination, value lowerValue, target ast.Expr) {
-	if destination.aggregateLoad != nil {
+	if l.isFunctionTarget(target) {
+		l.rejectFunctionAssignment(target)
+	} else if destination.aggregateLoad != nil {
 		l.storeAggregatePointerLoad(destination.aggregateLoad, value, target)
 	} else if destination.aggregate != nil || destination.interface_ != nil || destination.pointer != nil || destination.containerVariant != nil || value.aggregate != nil || isStaticPointer(value) || isContainerValue(value) {
 		l.storeDescriptor(destination, value, target)

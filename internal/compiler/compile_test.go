@@ -1879,8 +1879,17 @@ func TestParseDeclarationsOtherModes(t *testing.T) {
 
 func TestFunctionFieldCallIsRejected(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionfield")
-	if err == nil || !strings.Contains(err.Error(), "function stored in struct field F cannot be called") {
-		t.Fatalf("unexpected error: %v", err)
+	for _, message := range []string{"function stored in struct field F cannot be called", "call requires a statically finite callable target"} {
+		if err == nil || !strings.Contains(err.Error(), message) {
+			t.Fatalf("missing %q: %v", message, err)
+		}
+	}
+}
+
+func TestUnsupportedFunctionAssignmentsAreRejected(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionassignment")
+	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 9 {
+		t.Fatalf("want 9 errors, got: %v", err)
 	}
 }
 

@@ -2633,3 +2633,163 @@ func (c *CopiedFunctions) UpdateSequential() {
 	Mem.O0, Mem.O1 = kept(), twice()
 	Mem.O2, Mem.O3 = read(0), first(0)
 }
+
+type DistinctFunctions struct {
+	play.Archetype `archetype:"name=DistinctFunctions"`
+}
+
+// Functions that differ only in the function or the container they keep are
+// different functions.
+func (d *DistinctFunctions) UpdateSequential() {
+	twice := func(step func(float64) float64) func(float64) float64 {
+		return func(x float64) float64 { return step(step(x)) }
+	}
+	add := func(x float64) float64 { return x + Mem.A0 }
+	near, far := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	change := twice(add)
+	values := near.Values()
+	order := near.Values()
+	if Mem.A1 > Mem.A0 {
+		change = twice(func(x float64) float64 { return x * Mem.A1 })
+		values = far.Values()
+		order = near.ValuesReversed()
+	}
+	Mem.O0 = change(2)
+	digits := 0.0
+	for value := range values {
+		digits = digits*10 + value
+	}
+	for value := range order {
+		digits = digits*10 + value
+	}
+	Mem.O1 = digits
+	// Every pass stores the same function.
+	totals := 0.0
+	for range 2 {
+		totals = totals*10 + change(1)
+		change = twice(add)
+	}
+	Mem.O2 = totals
+}
+
+type DeferredArguments struct {
+	play.Archetype `archetype:"name=DeferredArguments"`
+	Kept           float64 `archetype:"memory"`
+}
+
+// The arguments of a deferred call are evaluated at the defer statement.
+func (d *DeferredArguments) UpdateSequential() {
+	near, far := plainPart{Mem.A0}, plainPart{Mem.A1}
+	part := &near
+	read := near.twice
+	pair := pairOf(Mem.A0, 1)
+	kept := backed{Part: &paired{Mem.A0, 1}}
+	defer func(part *plainPart, read func() float64, pair sonolus.VarArray[float64], kept backed) {
+		Mem.O0, Mem.O1 = part.X, read()
+		Mem.O2, Mem.O3 = pair.Get(0), kept.Part.X
+	}(part, read, pair, kept)
+	d.Kept = Mem.A1
+	defer func(d *DeferredArguments) { Mem.O4 = d.Kept }(d)
+	d.Kept = Mem.A0
+	part = &far
+	read = far.twice
+	pair = pairOf(Mem.A1, 2)
+	kept.Part = &paired{Mem.A1, 2}
+}
+
+type VariadicFunctions struct {
+	play.Archetype `archetype:"name=VariadicFunctions"`
+}
+
+// The functions of a variadic parameter can be called and stored by index.
+func (v *VariadicFunctions) UpdateSequential() {
+	Mem.O0 = func(index int, steps ...func(float64) float64) float64 {
+		step := steps[index]
+		return steps[0](1)*100 + step(2)
+	}(int(Mem.A0)-2, func(x float64) float64 { return x + Mem.A0 }, func(x float64) float64 { return x * Mem.A1 })
+	func(stores ...func(float64)) {
+		if stores[1] != nil {
+			stores[1](7)
+		}
+	}(func(x float64) { Mem.O1 = x }, func(x float64) { Mem.O2 = x })
+	// The parameter keeps the arguments when their variables change later.
+	step := func(x float64) float64 { return x + Mem.A0 }
+	table := [1]func(float64) float64{step}
+	list, other := sonolus.NewVarArray[float64](1), sonolus.NewVarArray[float64](1)
+	list.Append(Mem.A0)
+	other.Append(Mem.A1)
+	if Mem.A0 > Mem.A1 {
+		list = other
+	}
+	func(steps ...func(float64) float64) {
+		step = math.Abs
+		Mem.O3 = steps[0](1)
+	}(step)
+	func(tables ...[1]func(float64) float64) {
+		table[0] = step
+		Mem.O3 = Mem.O3*10 + tables[0][0](1)
+	}(table)
+	read := func(lists ...sonolus.VarArray[float64]) func() float64 {
+		return func() float64 { return lists[0].Get(0) }
+	}(list)
+	list = other
+	Mem.O4 = read()
+}
+
+type ForwardedArguments struct {
+	play.Archetype `archetype:"name=ForwardedArguments"`
+}
+
+// "f(values...)" shares the elements with the caller, whatever their type.
+func (*ForwardedArguments) UpdateSequential() {
+	Mem.O0 = forwarded(3, 1, 2)
+	func(parts ...*SharedPart) {
+		func(parts ...*SharedPart) { parts[0] = parts[1] }(parts...)
+		if parts[0] == parts[1] {
+			Mem.O1 = 1
+		}
+	}(sharedPart(1), sharedPart(2))
+	func(tables ...[2]func(float64) float64) {
+		func(tables ...[2]func(float64) float64) { tables[0][0] = tables[0][1] }(tables...)
+		Mem.O2 = tables[0][0](Mem.A0)
+	}([2]func(float64) float64{math.Abs, func(x float64) float64 { return x * 2 }})
+}
+
+func forwarded(count int, values ...float64) float64 {
+	if count == 0 {
+		return values[0]*10 + values[1]
+	}
+	return forwarded(count-1, values...) + 1
+}
+
+type AssignedContainers struct {
+	play.Archetype `archetype:"name=AssignedContainers"`
+}
+
+func (*AssignedContainers) UpdateSequential() {
+	list, other := sonolus.NewVarArray[float64](1), sonolus.NewVarArray[float64](1)
+	list.Append(Mem.A0)
+	other.Append(Mem.A1)
+	func(lists ...sonolus.VarArray[float64]) {
+		lists[0] = other
+		Mem.O0 = lists[0].Get(0)
+		lists[0], lists[1] = lists[1], lists[0]
+		Mem.O0 = Mem.O0*10 + lists[1].Get(0)
+	}(list, list)
+	func(lists ...sonolus.VarArray[float64]) {
+		for _, lists[0] = range [1]sonolus.VarArray[float64]{other} {
+		}
+		Mem.O1 = lists[0].Get(0)
+	}(list)
+	Mem.O2 = assignedList(2, list, other)
+	Mem.O3 = list.Get(0)
+}
+
+func assignedList(count int, lists ...sonolus.VarArray[float64]) float64 {
+	if count == 0 {
+		lists[0] = lists[1]
+		return 0
+	}
+	assignedList(count-1, lists...)
+	return lists[0].Get(0)
+}
