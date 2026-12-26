@@ -3451,14 +3451,19 @@ func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, ar
 	}
 	slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
 	element := l.resolveType(slice.Elem())
+	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
+	_, functions := callableArrayType(element)
+	stored := len(args) != 0 && !isFunctionType(element) && !functions && !isContainerType(element) && !l.containsEntityView(element) &&
+		(descriptor || l.frames[len(l.frames)-1].mutableValues[object])
 	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args))}
 	for index, arg := range args {
+		if !stored {
+			arg = l.copyArgument(object.Name(), arg, node)
+		}
 		variadic.elements[index], variadic.callables[index] = arg.value, arg.callable
 	}
 	l.bind(object, lowerValue{type_: parameterType, variadic: variadic})
-	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
-	_, functions := callableArrayType(element)
-	if len(args) == 0 || functions || isFunctionType(element) || isContainerType(element) || l.containsEntityView(element) || !descriptor && !l.frames[len(l.frames)-1].mutableValues[object] {
+	if !stored {
 		return
 	}
 	array := l.newDescriptorCell(object.Name(), types.NewArray(element, int64(len(args))), node)

@@ -2712,6 +2712,28 @@ func (v *VariadicFunctions) UpdateSequential() {
 			stores[1](7)
 		}
 	}(func(x float64) { Mem.O1 = x }, func(x float64) { Mem.O2 = x })
+	// The parameter keeps the arguments when their variables change later.
+	step := func(x float64) float64 { return x + Mem.A0 }
+	table := [1]func(float64) float64{step}
+	list, other := sonolus.NewVarArray[float64](1), sonolus.NewVarArray[float64](1)
+	list.Append(Mem.A0)
+	other.Append(Mem.A1)
+	if Mem.A0 > Mem.A1 {
+		list = other
+	}
+	func(steps ...func(float64) float64) {
+		step = math.Abs
+		Mem.O3 = steps[0](1)
+	}(step)
+	func(tables ...[1]func(float64) float64) {
+		table[0] = step
+		Mem.O3 = Mem.O3*10 + tables[0][0](1)
+	}(table)
+	read := func(lists ...sonolus.VarArray[float64]) func() float64 {
+		return func() float64 { return lists[0].Get(0) }
+	}(list)
+	list = other
+	Mem.O4 = read()
 }
 
 type ForwardedArguments struct {
