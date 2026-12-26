@@ -14,4 +14,9 @@ func (note *Note) Preprocess() {
 	note.Value = h.F(1)
 }
 
+func (note *Note) Initialize() {
+	var kept any = func(x float64) float64 { return x + 1 }
+	note.Value = kept.(func(float64) float64)(1)
+}
+
 func main() {}

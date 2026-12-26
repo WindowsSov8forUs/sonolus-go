@@ -5803,6 +5803,9 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			_ = l.expr(n.Fun)
+			if len(l.errs) == 0 {
+				l.errorAt(n, "call requires a statically finite callable target")
+			}
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		l.errorAt(n, "callback call target must be a statically declared function")
