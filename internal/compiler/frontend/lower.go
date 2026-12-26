@@ -6104,8 +6104,15 @@ func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path 
 		if base.aggregateLoad != nil {
 			loadPath = append(loadPath, base.aggregateLoad.path...)
 		}
-		for _, index := range path {
-			if value.aggregate == nil || index < 0 || index >= len(value.aggregate.fields) {
+		for step, index := range path {
+			if value.aggregate == nil { // The rest of the path has no descriptors.
+				value = l.flatField(n, name, value, path[step:], field)
+				for _, rest := range path[step:] {
+					loadPath = append(loadPath, aggregatePointerPathStep{index: rest})
+				}
+				break
+			}
+			if index < 0 || index >= len(value.aggregate.fields) {
 				l.errorAt(n, "selector %s has no aggregate descriptor", name)
 				return zeroValue(field), true
 			}

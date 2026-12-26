@@ -3004,3 +3004,22 @@ func (*EmbeddedMemory) UpdateSequential() {
 	other.see(Mem.A0)
 	Mem.O3 = other.Seen
 }
+
+type marked struct {
+	Link *spot
+	spot
+}
+
+type EmbeddedPromoted struct {
+	play.Archetype `archetype:"name=EmbeddedPromoted"`
+}
+
+// A struct with a pointer promotes the fields of a plain struct embedded in it.
+func (*EmbeddedPromoted) UpdateSequential() {
+	far := spot{Mem.A0, 1}
+	near := marked{&far, spot{Mem.A1, 2}}
+	near.X += near.Link.X * 10
+	Mem.O0 = near.X
+	Mem.O1 = near.Y
+	Mem.O2 = far.X
+}

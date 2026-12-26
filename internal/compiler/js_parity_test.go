@@ -157,6 +157,7 @@ var jsParityCases = []struct {
 	{"EmbeddedReceivers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 35, 9: 352}},
 	{"EmbeddedMixins", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 50, 8: 3}},
 	{"EmbeddedMemory", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 52, 9: 4}},
+	{"EmbeddedPromoted", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 35, 7: 2, 8: 3}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
