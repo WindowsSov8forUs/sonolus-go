@@ -2929,8 +2929,12 @@ func (l *lowerer) aggregateElement(value, index lowerValue, node ast.Node) (lowe
 }
 
 // isZeroSizeType reports whether t is a struct or array that holds no data.
-// Such a value has no places, but its address and methods are valid.
+// Such a value has no places, but its address and methods are valid. A value
+// whose declaration was rejected has no type.
 func (l *lowerer) isZeroSizeType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
 	t = types.Unalias(l.resolveType(t))
 	switch t.Underlying().(type) {
 	case *types.Struct, *types.Array:
