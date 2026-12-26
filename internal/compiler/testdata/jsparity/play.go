@@ -2344,3 +2344,292 @@ func (n *NamedResults) UpdateSequential() {
 	}
 	Mem.O4 = last().area()
 }
+
+type frame struct {
+	Corner *square
+	Shape  figure
+	Depth  float64
+}
+
+func scribble(size float64) float64 {
+	first, second := square{size}, strip{size, size}
+	for i := 0; i < 2; i++ {
+		first.Side += second.Long
+		second.Wide += first.Side
+	}
+	return first.area() + second.area()
+}
+
+type OuterTargets struct {
+	play.Archetype `archetype:"name=OuterTargets"`
+}
+
+// What a closure stores in a variable outside it keeps its values after the
+// call, with everything it points to.
+func (o *OuterTargets) UpdateSequential() {
+	box := &frame{Corner: &square{1}, Depth: 2}
+	set := func() { box = &frame{Corner: &square{Mem.A0}, Shape: &strip{Mem.A1, 2}, Depth: Mem.A1} }
+	set()
+	unused := scribble(Mem.A0)
+	Mem.O0 = box.Corner.Side*10 + box.Depth
+	func() {
+		next := &frame{Depth: Mem.A0}
+		box = next
+		next.Corner = &square{Mem.A1}
+	}()
+	unused += scribble(Mem.A1)
+	Mem.O1 = box.Corner.Side + box.Depth
+	total := 0.0
+	for i := 0; i < 2; i++ {
+		func() {
+			defer func() { box = &frame{Shape: &strip{float64(i) + Mem.A0, 10}, Depth: 1} }()
+			unused += scribble(Mem.A0)
+		}()
+		unused += scribble(Mem.A1)
+		total += box.Shape.area() + box.Depth
+	}
+	Mem.O2 = total - 29
+	scale := func(x float64) float64 { return x }
+	func() {
+		corner := &square{Mem.A1}
+		scale = func(x float64) float64 { return x * corner.Side }
+	}()
+	unused += scribble(Mem.A0)
+	Mem.O3 = scale(Mem.A0)
+	Mem.O4 = 9
+	if unused == 0 {
+		Mem.O4 = 0
+	}
+}
+
+func pairOf(first, second float64) sonolus.VarArray[float64] {
+	pair := sonolus.NewVarArray[float64](3)
+	pair.Append(first)
+	pair.Append(second)
+	return pair
+}
+
+func weigh(weights ...float64) func(float64) float64 {
+	return func(x float64) float64 { return x*weights[0] + weights[1] }
+}
+
+type OuterFunctions struct {
+	play.Archetype `archetype:"name=OuterFunctions"`
+}
+
+// So does what a stored function uses without naming it: the container of a
+// method value or an iterator, and the elements of a variadic parameter.
+func (o *OuterFunctions) UpdateSequential() {
+	count := func() int { return 0 }
+	func() {
+		single := sonolus.NewVarArray[float64](3)
+		single.Append(Mem.A0)
+		count = single.Len
+	}()
+	unused := pairOf(Mem.A0, 7).Get(1) + scribble(Mem.A0)
+	Mem.O0 = float64(count())
+	total := func() float64 { return 0 }
+	func() {
+		values := pairOf(Mem.A0, Mem.A1).Values()
+		total = func() float64 {
+			sum := 0.0
+			for value := range values {
+				sum = sum*2 + value
+			}
+			return sum
+		}
+	}()
+	unused += pairOf(7, Mem.A1).Get(0) + scribble(Mem.A1)
+	Mem.O1 = total() + Mem.A1
+	line := weigh(1, 0)
+	func() {
+		slope := Mem.A0 * 2
+		line = weigh(slope, Mem.A1)
+	}()
+	unused += scribble(Mem.A0)
+	Mem.O2 = line(Mem.A1)
+	near, far := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	read := near.Get
+	first := 0.0
+	for i := 0; i < 3; i++ {
+		first += read(0)
+		read = far.Get
+	}
+	Mem.O3 = first
+	var pick func(int) float64
+	for i := 0; i < 2; i++ {
+		if pick != nil {
+			Mem.O4 = pick(0) * 10
+		}
+		pick = far.Get
+	}
+	Mem.O4 += read(1)*4 + unused*0
+}
+
+func scaled(scale func(float64) float64, x float64) float64 {
+	if scale == nil {
+		return -1
+	}
+	return scale(x)
+}
+
+func doubled(size float64) func(float64) float64 {
+	if size > 4 {
+		return func(x float64) float64 { return x * 2 }
+	}
+	return nil
+}
+
+type NilFunctions struct {
+	play.Archetype `archetype:"name=NilFunctions"`
+}
+
+// A function variable can be nil and can be compared with nil.
+func (n *NilFunctions) UpdateSequential() {
+	Mem.O0 = scaled(doubled(Mem.A1), 5)
+	Mem.O1 = scaled(doubled(Mem.A0), 5)
+	var step func(float64) float64
+	if Mem.A0 > 2 {
+		step = func(x float64) float64 { return x + Mem.A0 }
+	}
+	if step != nil && step(1) > 3 {
+		Mem.O2 = step(10)
+	}
+	var unset func(float64) float64
+	if unset != nil {
+		Mem.O2 = unset(1)
+	}
+	step = nil
+	if step == nil || step(1) > 3 {
+		Mem.O3 = 9
+	}
+	Mem.O4 = scaled(nil, 1)
+	for i := 0; i < 3; i++ {
+		if nil == step {
+			step = doubled(Mem.A1)
+			continue
+		}
+		Mem.O4 += step(float64(i))
+	}
+}
+
+// swing leaves locals behind that belonged to its own variables.
+func swing(size float64) float64 {
+	points := [3]paired{{size, 1}, {2, size}, {3, 4}}
+	near, far := &points[0], &points[1]
+	for i := 0; i < 2; i++ {
+		near, far = &points[i], &points[i+1]
+	}
+	return near.X + far.Y
+}
+
+type backed struct{ Part *paired }
+
+type LoopFunctions struct {
+	play.Archetype `archetype:"name=LoopFunctions"`
+}
+
+// What a pass stores is right whatever the locals of the pass were used for
+// before the loop.
+func (l *LoopFunctions) UpdateSequential() {
+	pair := pairOf(Mem.A0, Mem.A1)
+	total := func() float64 { return 0 }
+	one, two := paired{1, 2}, paired{3, 4}
+	mark := &one
+	unused, totals, marks := swing(Mem.A0), 0.0, 0.0
+	for i := 0; i < 2; i++ {
+		marks += mark.X
+		func() {
+			values := pair.Values()
+			total = func() float64 {
+				sum := 0.0
+				for value := range values {
+					sum = sum*2 + value
+				}
+				return sum
+			}
+		}()
+		unused += swing(Mem.A1)
+		totals = totals*10 + total()
+		mark = &two
+	}
+	Mem.O0 = totals
+	Mem.O1 = marks + unused*0
+	// The inner loop stores what the variable starts with in every outer pass.
+	reads, doubles := 0.0, 0.0
+	for i := 0; i < 2; i++ {
+		made := pairOf(Mem.A0+float64(i), Mem.A1)
+		part := plainPart{Mem.A1 + float64(i)}
+		read := made.Get
+		twice := part.twice
+		for j := 0; j < 2; j++ {
+			reads += read(j)
+			doubles += twice()
+			read = made.Get
+			twice = part.twice
+		}
+	}
+	// The flag ends the loop in the pass that finds something.
+	first := paired{Mem.A0, 1}
+	found, done := &first, false
+	for i := 0; i < 4 && !done; i++ {
+		next := paired{Mem.A1 + float64(i), 2}
+		hit := next.X > found.X
+		if hit {
+			found = &next
+		}
+		done = done || hit
+	}
+	Mem.O2 = (found.X*10+found.Y)*10000 + reads*100 + doubles
+	// Every pass stores the pointer again, although not what it leads to first.
+	kept := &backed{Part: &paired{}}
+	for i := 0; i < 2; i++ {
+		current := &backed{Part: &paired{Mem.A0, 1}}
+		kept = current
+		current.Part = &paired{Mem.A0 + float64(i), Mem.A1}
+	}
+	Mem.O3 = kept.Part.X*10 + kept.Part.Y
+	// What an earlier pass stored can no longer be reached once the pointer is new.
+	sums := 0.0
+	for i := range 3 {
+		before, after := paired{Mem.A0 + float64(i), 1}, paired{Mem.A1 + float64(i), 2}
+		latest := &backed{Part: &before}
+		if i != 1 {
+			for range 2 {
+				latest = &backed{Part: &after}
+			}
+		}
+		sums = sums*10 + latest.Part.X
+		if i == 1 {
+			for range 2 {
+				latest = &backed{Part: &after}
+			}
+		}
+		sums = sums*10 + latest.Part.Y
+	}
+	Mem.O4 = sums
+}
+
+type CopiedFunctions struct {
+	play.Archetype `archetype:"name=CopiedFunctions"`
+}
+
+// Each copy of a function variable keeps the receiver it was given.
+func (c *CopiedFunctions) UpdateSequential() {
+	near, far := plainPart{Mem.A0}, plainPart{Mem.A1}
+	pair, other := pairOf(Mem.A0, 1), pairOf(Mem.A1, 2)
+	twice := func() float64 { return 0 }
+	read := func(int) float64 { return 0 }
+	for range 2 {
+		twice = near.twice
+		read = pair.Get
+	}
+	kept := twice
+	first := read
+	for range 2 {
+		twice = far.twice
+		first = other.Get
+	}
+	Mem.O0, Mem.O1 = kept(), twice()
+	Mem.O2, Mem.O3 = read(0), first(0)
+}

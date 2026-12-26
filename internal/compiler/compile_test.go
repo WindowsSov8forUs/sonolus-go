@@ -1390,7 +1390,7 @@ func TestSliceConditionsReportInsteadOfPanicking(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	for _, line := range []string{"play.go:8:", "play.go:16:", "play.go:24:"} {
+	for _, line := range []string{"play.go:8:", "play.go:16:", "play.go:24:", "play.go:30:", "play.go:32:"} {
 		if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), "only array indexing is supported") {
 			t.Fatalf("missing diagnostic at %s: %v", line, err)
 		}
@@ -1885,7 +1885,7 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 }
 
 func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
-	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 8} {
+	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 12} {
 		_, err := parseMode(mode.ModePlay, "./testdata/"+name)
 		if err == nil || strings.Count(err.Error(), "declare that variable outside the loop") != want {
 			t.Errorf("%s: want %d errors, got: %v", name, want, err)

@@ -27,6 +27,10 @@ func switchFirst(t float64, k [][2]float64) float64 {
 	return 0
 }
 
+func andFirst(t float64, k [][2]float64) bool { return t > 0 && k[0][0] > t }
+
+func orFirst(t float64, k [][2]float64) bool { return k[0][0] > t || t > 0 }
+
 type Note struct {
 	play.Archetype `archetype:"name=Note"`
 	Value          float64 `archetype:"memory"`
@@ -35,4 +39,7 @@ type Note struct {
 func (n *Note) UpdateParallel() {
 	t := play.Time.Now()
 	n.Value = ifFirst(t, nil) + forFirst(t, nil) + switchFirst(t, nil)
+	if andFirst(t, nil) || orFirst(t, nil) {
+		n.Value = 0
+	}
 }

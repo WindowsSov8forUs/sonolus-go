@@ -1040,6 +1040,39 @@ func TestNilCallableTerminatesAtEveryCheckLevel(t *testing.T) {
 	}
 }
 
+func TestUnsetContainerTerminatesAtEveryCheckLevel(t *testing.T) {
+	for _, checks := range []RuntimeChecks{RuntimeChecksNone, RuntimeChecksTerminate, RuntimeChecksNotify} {
+		engine := compileTestEngine(t, Options{Optimization: OptimizationStandard, RuntimeChecks: checks}, "../testdata/simulator")
+		valid, err := engine.Run(Request{
+			Mode: ModePlay, Archetype: "UnsetContainerNote", Callback: "preprocess",
+			Memory: map[int][]float64{4001: {0}},
+		})
+		if err != nil {
+			t.Fatalf("checks %d valid container: %v", checks, err)
+		}
+		if got := valid.Memory[4000][0]; got != 8 {
+			t.Fatalf("checks %d valid container = %v, want 8", checks, got)
+		}
+		terminated, err := engine.Run(Request{
+			Mode: ModePlay, Archetype: "UnsetContainerNote", Callback: "preprocess",
+			Memory: map[int][]float64{4001: {1}},
+		})
+		if err != nil {
+			t.Fatalf("checks %d unset container: %v", checks, err)
+		}
+		got := 0.0
+		if values := terminated.Memory[4000]; len(values) != 0 {
+			got = values[0]
+		}
+		if got != 0 {
+			t.Fatalf("checks %d unset container wrote %v", checks, got)
+		}
+		if checks == RuntimeChecksNotify && len(terminated.Effects) == 0 {
+			t.Fatalf("checks %d unset container emitted no diagnostic", checks)
+		}
+	}
+}
+
 func TestDiagnosticControlHelpersMatchRuntimeCheckLevels(t *testing.T) {
 	for _, checks := range []RuntimeChecks{RuntimeChecksNone, RuntimeChecksTerminate, RuntimeChecksNotify} {
 		engine := compileTestEngine(t, Options{Optimization: OptimizationStandard, RuntimeChecks: checks}, "../testdata/simulator")

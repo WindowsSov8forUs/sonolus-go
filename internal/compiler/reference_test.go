@@ -1011,6 +1011,10 @@ func TestTypedStreamsRoundTripThroughFinalEngineData(t *testing.T) {
 		if err != nil || len(watchResult.Effects) == 0 {
 			t.Fatalf("%s watch result=%+v err=%v", level, watchResult, err)
 		}
+		// The last log is of an iterator stored outside the call that made it.
+		if last := watchResult.Effects[len(watchResult.Effects)-1]; last.Arguments[0] != 11 {
+			t.Fatalf("%s last log = %+v, want key 1 + 10", level, last)
+		}
 		if levelIndex == 0 {
 			reference = playResult.Streams
 		} else if !reflect.DeepEqual(playResult.Streams, reference) {
