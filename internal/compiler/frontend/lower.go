@@ -2404,9 +2404,7 @@ func (l *lowerer) newDescriptorMultiResult(name string, t types.Type, node ast.N
 	}
 	needsDescriptor := false
 	for index := 0; index < tuple.Len(); index++ {
-		resultType := l.resolveType(tuple.At(index).Type())
-		_, entityView := l.entityBinding(resultType)
-		if isPointerType(resultType) && !entityView {
+		if isPointerType(l.resolveType(tuple.At(index).Type())) {
 			needsDescriptor = true
 			break
 		}

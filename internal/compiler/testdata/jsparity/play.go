@@ -3052,3 +3052,27 @@ func (m *MixinValues) UpdateSequential() {
 	Mem.O3 = other.total()
 	Mem.O4 = m.Rate
 }
+
+type EntityViewResults struct {
+	play.Archetype `archetype:"name=EntityViewResults"`
+	Items          sonolus.VarArray[float64] `archetype:"memory,cap=2"`
+	X              float64                   `archetype:"shared"`
+}
+
+func stocked(index float64) *EntityViewResults {
+	return sonolus.EntityRef[EntityViewResults]{Index: index}.Get()
+}
+
+func larger(a, b *EntityViewResults) (*EntityViewResults, float64) {
+	if a.X > b.X {
+		return a, b.X
+	}
+	return b, a.X
+}
+
+func (*EntityViewResults) UpdateSequential() {
+	stocked(1).X, stocked(2).X = Mem.A0, Mem.A1
+	view, rest := larger(stocked(1), stocked(2))
+	view.X += 10
+	Mem.O0, Mem.O1, Mem.O2 = stocked(1).X, stocked(2).X, rest
+}
