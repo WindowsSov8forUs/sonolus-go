@@ -150,6 +150,13 @@ var jsParityCases = []struct {
 	{"VariadicFunctions", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 410, 8: 7, 9: 44, 10: 3}},
 	{"ForwardedArguments", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 15, 7: 1, 8: 6}},
 	{"AssignedContainers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 55, 7: 5, 8: 5, 9: 3}},
+	{"GenericElements", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 15, 7: 52}},
+	{"ReusedParameters", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 50, 7: 3}},
+	{"PointerArguments", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 3, 8: 3, 9: 5}},
+	{"EmbeddedMethods", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 4178, 7: 9, 8: 4}},
+	{"EmbeddedReceivers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 35, 9: 352}},
+	{"EmbeddedMixins", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 50, 8: 3}},
+	{"EmbeddedMemory", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 52, 9: 4}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}

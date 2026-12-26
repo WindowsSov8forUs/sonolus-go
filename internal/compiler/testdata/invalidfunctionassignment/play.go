@@ -32,4 +32,11 @@ func (note *Note) Initialize() {
 	}(next, double)
 }
 
+func (note *Note) UpdateSequential() {
+	steps, others := [2]func(float64) float64{next, double}, [2]func(float64) float64{double, next}
+	copied := steps
+	pointer := &copied
+	note.Value = pointer[0](1) + others[0](1)
+}
+
 func main() {}

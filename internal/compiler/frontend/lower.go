@@ -1202,6 +1202,7 @@ type staticCallable struct {
 	finiteVariant[*staticCallable]
 	identity        string
 	function        *types.Func
+	index           []int // of a method expression: where function is in the receiver type
 	interfaceMethod *types.Func
 	literal         *ast.FuncLit
 	pkg             *packages.Package
@@ -1652,11 +1653,10 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 		case *ast.AssignStmt:
 			for _, target := range node.Lhs {
 				markMutable(target)
-				if node.Tok == token.ASSIGN {
-					if identifier, ok := target.(*ast.Ident); ok {
-						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
-							frame.reboundValues[object] = true
-						}
+				// ":=" also assigns the variables that exist already.
+				if identifier, ok := target.(*ast.Ident); ok && frame.pkg.TypesInfo.Defs[identifier] == nil {
+					if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
+						frame.reboundValues[object] = true
 					}
 				}
 			}
@@ -2929,8 +2929,12 @@ func (l *lowerer) aggregateElement(value, index lowerValue, node ast.Node) (lowe
 }
 
 // isZeroSizeType reports whether t is a struct or array that holds no data.
-// Such a value has no places, but its address and methods are valid.
+// Such a value has no places, but its address and methods are valid. A value
+// whose declaration was rejected has no type.
 func (l *lowerer) isZeroSizeType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
 	t = types.Unalias(l.resolveType(t))
 	switch t.Underlying().(type) {
 	case *types.Struct, *types.Array:
@@ -3380,8 +3384,8 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	if l.isAggregatePointerType(parameterType) && (isAggregatePointerValue(value) || value.nilPointer) {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
-		if frame.reboundValues[obj] {
-			l.bind(obj, l.copyAggregatePointerValue(name, value, node))
+		if frame.reboundValues[obj] || canChange(value) {
+			l.bind(obj, l.fixPointer(obj, l.copyAggregatePointerValue(name, value, node)))
 		} else {
 			l.bind(obj, value)
 		}
@@ -3407,7 +3411,7 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	if _, pointer := types.Unalias(parameterType).(*types.Pointer); pointer {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
-		if !frame.reboundValues[obj] && !frame.addressedValues[obj] {
+		if !frame.reboundValues[obj] && !frame.addressedValues[obj] && !canChange(value) {
 			l.bind(obj, value)
 			return
 		}
@@ -3949,10 +3953,14 @@ func foldBinaryConstants(op token.Token, left, right float64, resultType types.T
 // statements of h(a).x in front of the property it reads, so a scalar taken out
 // of an operand that emitted statements is a constant behind them.
 func (l *lowerer) expr(expr ast.Expr) lowerValue {
-	value := l.base(expr)
+	return l.read(l.base(expr), expr)
+}
+
+// read makes the result of base a value.
+func (l *lowerer) read(value lowerValue, node ast.Node) lowerValue {
 	if value.levelGlobal != nil && value.aggregate == nil && l.containsAggregateDescriptor(value.type_) {
 		// The slots of a pointer field hold a handle there, not a tag.
-		return l.attachLevelGlobalAggregate(value, expr)
+		return l.attachLevelGlobalAggregate(value, node)
 	}
 	return value
 }
@@ -4334,70 +4342,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return l.lowerLevelGlobalValue(n, declaration, storage, ir.Const{Value: float64(declaration.Offset)}, read, write)
 			}
 			l.markEntityBaseUse(n.X)
-			base := l.base(n.X)
-			if base.persistentPointer != nil {
-				pointer, ok := types.Unalias(base.type_).(*types.Pointer)
-				if !ok {
-					l.errorAt(n, "persistent pointer selector requires a pointer receiver")
-					return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-				}
-				base = l.loadPersistentPointer(base, pointer, n.X)
-				base.type_ = pointer.Elem()
-			}
-			if base.levelGlobal != nil {
-				global := base.levelGlobal
-				declaration, baseExpr := global.declaration, global.base
-				currentType := base.type_
-				for _, index := range sel.Index() {
-					record, ok := types.Unalias(currentType).Underlying().(*types.Struct)
-					if !ok || index < 0 || index >= record.NumFields() {
-						l.errorAt(n, "level global selector %s cannot be derived from %s", n.Sel.Name, currentType)
-						return lowerValue{}
-					}
-					child := levelGlobalChild(declaration, record.Field(index))
-					if child == nil {
-						l.errorAt(n, "level global selector %s has no layout descriptor", n.Sel.Name)
-						return lowerValue{}
-					}
-					if child.RelativeOffset != 0 {
-						baseExpr = l.pure(resource.RuntimeFunctionAdd, n, baseExpr, ir.Const{Value: float64(child.RelativeOffset)})
-					}
-					declaration, currentType = child, child.Type
-				}
-				return l.lowerLevelGlobalValue(n, declaration, global.storage, baseExpr, global.read, global.write)
-			}
-			if base.aggregatePointer != nil {
-				pointer, ok := types.Unalias(base.type_).(*types.Pointer)
-				if !ok {
-					l.errorAt(n, "aggregate pointer selector requires a pointer receiver")
-					return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-				}
-				base = l.loadAggregatePointer(base, pointer, n.X)
-				base.type_ = pointer.Elem()
-			}
-			if base.aggregate != nil {
-				if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
-					base.type_ = pointer.Elem()
-				}
-				value := base
-				var loadPath []aggregatePointerPathStep
-				if base.aggregateLoad != nil {
-					loadPath = append(loadPath, base.aggregateLoad.path...)
-				}
-				for _, index := range sel.Index() {
-					if value.aggregate == nil || index < 0 || index >= len(value.aggregate.fields) {
-						l.errorAt(n, "selector %s has no aggregate descriptor", n.Sel.Name)
-						return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-					}
-					value = value.aggregate.fields[index]
-					loadPath = append(loadPath, aggregatePointerPathStep{index: index})
-				}
-				if base.aggregateLoad != nil {
-					load := *base.aggregateLoad
-					load.path = loadPath
-					value.aggregateLoad = &load
-				}
-				return value
+			base, selected := l.describedField(n, n.Sel.Name, l.base(n.X), sel.Index(), l.pkg.TypesInfo.TypeOf(n))
+			if selected {
+				return base
 			}
 			if base.entity != nil {
 				if binding, ok := l.embeddedArchetype(field); ok {
@@ -4453,51 +4400,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				}
 				return value
 			}
-			if base.type_ == nil {
-				l.errorAt(n, "selector %s base has no runtime type", n.Sel.Name)
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-			}
-			if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
-				if base.pointer != nil {
-					base = l.loadPointer(base, pointer, n.X)
-				} else {
-					base.type_ = pointer.Elem()
-				}
-			}
-			if base.type_ == nil {
-				l.errorAt(n, "selector %s base has no runtime type", n.Sel.Name)
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-			}
-			offset := 0
-			st, _ := types.Unalias(base.type_).Underlying().(*types.Struct)
-			for _, index := range sel.Index() {
-				if st == nil || index < 0 || index >= st.NumFields() {
-					l.errorAt(n, "selector %s cannot be derived from runtime type %s", n.Sel.Name, base.type_)
-					return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-				}
-				for i := 0; i < index; i++ {
-					offset += l.runtimeTypeOf(st.Field(i).Type()).Slots
-				}
-				base.type_ = st.Field(index).Type()
-				st, _ = types.Unalias(base.type_).Underlying().(*types.Struct)
-			}
-			size := l.runtimeTypeOf(base.type_).Slots
-			if offset < 0 || offset+size > len(base.slots) {
-				l.errorAt(n, "selector %s layout %d:%d exceeds %s runtime slots %d", n.Sel.Name, offset, size, base.type_, len(base.slots))
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-			}
-			base.slots = base.slots[offset : offset+size]
-			if base.places != nil {
-				base.places = base.places[offset : offset+size]
-			}
-			if base.pointerLoad != nil {
-				base.pointerLoad = base.pointerLoad.part(offset, size)
-			}
-			base.entity = nil
-			if binding, exists := l.entityBinding(base.type_); exists {
-				base.entity = &entityReferenceValue{binding: binding}
-			}
-			return base
+			return l.flatField(n, n.Sel.Name, base, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
 		}
 		l.errorAt(n, "unsupported selector %s", n.Sel.Name)
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -5445,7 +5348,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 			if symbol, exists := catalog.LookupObject(fn); exists {
 				return l.catalogCallable(symbol, nil), true
 			}
-			callable := &staticCallable{function: fn, pkg: l.packages[fn.Pkg()], substitutions: l.callableTypeSubstitutions(fn, selector)}
+			callable := &staticCallable{function: fn, index: selection.Index(), pkg: l.packages[fn.Pkg()], substitutions: l.callableTypeSubstitutions(fn, selector)}
 			if signature, ok := fn.Type().(*types.Signature); ok && signature.Recv() != nil {
 				if _, interfaceReceiver := types.Unalias(signature.Recv().Type()).Underlying().(*types.Interface); interfaceReceiver {
 					callable.interfaceMethod = fn
@@ -5833,19 +5736,21 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 	if selector, ok := n.Fun.(*ast.SelectorExpr); ok {
 		if signature, ok := fn.Type().(*types.Signature); ok && signature.Recv() != nil {
 			if _, interfaceReceiver := types.Unalias(signature.Recv().Type()).Underlying().(*types.Interface); interfaceReceiver {
-				value := l.materialize("interface.receiver", l.expr(selector.X), selector.X)
+				value := l.expr(selector.X)
+				if index := l.pkg.TypesInfo.Selections[selector].Index(); len(index) > 1 {
+					value = l.embeddedField(selector, fn.Name(), value, index[:len(index)-1])
+				}
+				value = l.materialize("interface.receiver", value, selector.X)
 				if value.interface_ != nil {
 					return l.inlineInterfaceMethodAlternatives(n, fn, value, l.userCallArguments(n, nil))
 				}
 				if value.type_ != nil && !isInterfaceType(value.type_) {
-					methodSet := types.NewMethodSet(value.type_)
-					for index := 0; index < methodSet.Len(); index++ {
-						method, _ := methodSet.At(index).Obj().(*types.Func)
-						if method != nil && method.Name() == fn.Name() {
-							fn = method
-							devirtualizedReceiver = &value
-							break
+					if method, receiver := l.concreteMethod(n, fn, value); method != nil {
+						if receiver.interface_ != nil {
+							return l.inlineInterfaceMethodAlternatives(n, method, receiver, l.userCallArguments(n, nil))
 						}
+						fn = method
+						devirtualizedReceiver = &receiver
 					}
 				}
 			}
@@ -6088,6 +5993,31 @@ func (l *lowerer) lowerCatalogRecipe(n *ast.CallExpr, symbol *catalog.Symbol, ar
 	}
 }
 
+// callConcreteMethod calls the method of the type of value that implements method.
+func (l *lowerer) callConcreteMethod(call *ast.CallExpr, method *types.Func, value lowerValue, args []callArgument) lowerValue {
+	concrete, receiver := l.concreteMethod(call, method, value)
+	if concrete == nil {
+		l.errorAt(call, "concrete type %s does not implement interface method %s", value.type_, method.Name())
+		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+	}
+	if receiver.interface_ == nil {
+		return l.inlineCallArguments(call, concrete, append([]callArgument{{value: receiver}}, args...))
+	}
+	// The embedded interface can hold a value of the same type again.
+	key := [2]string{value.type_.String(), method.Name()}
+	if l.callStack[key] {
+		l.errorAt(call, "recursive call to %s through an interface embedded in %s is not supported", method.Name(), value.type_)
+		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+	}
+	failed := len(l.errs)
+	l.callStack[key] = true
+	returned := l.inlineInterfaceMethodAlternatives(call, concrete, receiver, args)
+	if len(l.errs) == failed { // Types that hold each other would fail again in every order.
+		delete(l.callStack, key)
+	}
+	return returned
+}
+
 func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *types.Func, value lowerValue, args []callArgument) lowerValue {
 	variant := value.interface_
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
@@ -6109,22 +6039,7 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 	_ = l.builder.Switch(variant.tag.slots[0], cases, invalid)
 	for index, alternative := range variant.alternatives {
 		l.setCurrent(blocks[index])
-		methodSet := types.NewMethodSet(alternative.type_)
-		var concrete *types.Func
-		for methodIndex := 0; methodIndex < methodSet.Len(); methodIndex++ {
-			candidate, _ := methodSet.At(methodIndex).Obj().(*types.Func)
-			if candidate != nil && candidate.Name() == method.Name() {
-				concrete = candidate
-				break
-			}
-		}
-		if concrete == nil {
-			l.errorAt(call, "concrete type %s does not implement interface method %s", alternative.type_, method.Name())
-			l.jump(merge)
-			continue
-		}
-		arguments := append([]callArgument{{value: alternative}}, args...)
-		returned := l.inlineCallArguments(call, concrete, arguments)
+		returned := l.callConcreteMethod(call, method, alternative, args)
 		if resultType != nil {
 			l.storeDescriptor(result, returned, call)
 		}
@@ -6136,24 +6051,232 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 	return result
 }
 
+// describedField selects the field at path, of type field, in a value with a
+// descriptor. It returns false and base, read if it was a persistent pointer,
+// when base has none.
+func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path []int, field types.Type) (lowerValue, bool) {
+	if base.persistentPointer != nil {
+		pointer, ok := types.Unalias(base.type_).(*types.Pointer)
+		if !ok {
+			l.errorAt(n, "persistent pointer selector requires a pointer receiver")
+			return zeroValue(field), true
+		}
+		base = l.loadPersistentPointer(base, pointer, n)
+		base.type_ = pointer.Elem()
+	}
+	if base.levelGlobal != nil {
+		global := base.levelGlobal
+		declaration, baseExpr := global.declaration, global.base
+		currentType := base.type_
+		for _, index := range path {
+			record, ok := types.Unalias(currentType).Underlying().(*types.Struct)
+			if !ok || index < 0 || index >= record.NumFields() {
+				l.errorAt(n, "level global selector %s cannot be derived from %s", name, currentType)
+				return lowerValue{}, true
+			}
+			child := levelGlobalChild(declaration, record.Field(index))
+			if child == nil {
+				l.errorAt(n, "level global selector %s has no layout descriptor", name)
+				return lowerValue{}, true
+			}
+			if child.RelativeOffset != 0 {
+				baseExpr = l.pure(resource.RuntimeFunctionAdd, n, baseExpr, ir.Const{Value: float64(child.RelativeOffset)})
+			}
+			declaration, currentType = child, child.Type
+		}
+		return l.lowerLevelGlobalValue(n, declaration, global.storage, baseExpr, global.read, global.write), true
+	}
+	if base.aggregatePointer != nil {
+		pointer, ok := types.Unalias(base.type_).(*types.Pointer)
+		if !ok {
+			l.errorAt(n, "aggregate pointer selector requires a pointer receiver")
+			return zeroValue(field), true
+		}
+		base = l.loadAggregatePointer(base, pointer, n)
+		base.type_ = pointer.Elem()
+	}
+	if base.aggregate != nil {
+		if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
+			base.type_ = pointer.Elem()
+		}
+		value := base
+		var loadPath []aggregatePointerPathStep
+		if base.aggregateLoad != nil {
+			loadPath = append(loadPath, base.aggregateLoad.path...)
+		}
+		for _, index := range path {
+			if value.aggregate == nil || index < 0 || index >= len(value.aggregate.fields) {
+				l.errorAt(n, "selector %s has no aggregate descriptor", name)
+				return zeroValue(field), true
+			}
+			value = value.aggregate.fields[index]
+			loadPath = append(loadPath, aggregatePointerPathStep{index: index})
+		}
+		if base.aggregateLoad != nil {
+			load := *base.aggregateLoad
+			load.path = loadPath
+			value.aggregateLoad = &load
+		}
+		return value, true
+	}
+	return base, false
+}
+
+// flatField selects the field at path, of type field, in the slots of base.
+func (l *lowerer) flatField(n ast.Node, name string, base lowerValue, path []int, field types.Type) lowerValue {
+	if base.type_ == nil {
+		l.errorAt(n, "selector %s base has no runtime type", name)
+		return zeroValue(field)
+	}
+	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
+		if base.pointer != nil {
+			base = l.loadPointer(base, pointer, n)
+		} else {
+			base.type_ = pointer.Elem()
+		}
+	}
+	if base.type_ == nil {
+		l.errorAt(n, "selector %s base has no runtime type", name)
+		return zeroValue(field)
+	}
+	offset := 0
+	st, _ := types.Unalias(base.type_).Underlying().(*types.Struct)
+	for _, index := range path {
+		if st == nil || index < 0 || index >= st.NumFields() {
+			l.errorAt(n, "selector %s cannot be derived from runtime type %s", name, base.type_)
+			return zeroValue(field)
+		}
+		for i := 0; i < index; i++ {
+			offset += l.runtimeTypeOf(st.Field(i).Type()).Slots
+		}
+		base.type_ = st.Field(index).Type()
+		st, _ = types.Unalias(base.type_).Underlying().(*types.Struct)
+	}
+	size := l.runtimeTypeOf(base.type_).Slots
+	if offset < 0 || offset+size > len(base.slots) {
+		l.errorAt(n, "selector %s layout %d:%d exceeds %s runtime slots %d", name, offset, size, base.type_, len(base.slots))
+		return zeroValue(field)
+	}
+	base.slots = base.slots[offset : offset+size]
+	if base.places != nil {
+		base.places = base.places[offset : offset+size]
+	}
+	if base.pointerLoad != nil {
+		base.pointerLoad = base.pointerLoad.part(offset, size)
+	}
+	base.entity = nil
+	if binding, exists := l.entityBinding(base.type_); exists {
+		base.entity = &entityReferenceValue{binding: binding}
+	}
+	return base
+}
+
+// embeddedField selects the embedded field at path in value. The bases and the
+// mixins of an archetype have no value of their own: their methods take the
+// archetype.
+func (l *lowerer) embeddedField(n ast.Node, name string, value lowerValue, path []int) lowerValue {
+	for _, index := range path {
+		if value.type_ == nil { // Selecting it was an error.
+			return value
+		}
+		owner := types.Unalias(l.resolveType(value.type_))
+		if pointer, ok := owner.(*types.Pointer); ok {
+			owner = types.Unalias(pointer.Elem())
+		}
+		if named, ok := owner.(*types.Named); ok {
+			if _, archetype := l.archetypes[named]; archetype {
+				return value
+			}
+		}
+		record, ok := owner.Underlying().(*types.Struct)
+		if !ok || index >= record.NumFields() {
+			l.errorAt(n, "selector %s cannot be derived from runtime type %s", name, value.type_)
+			return value
+		}
+		field := record.Field(index)
+		if l.inArchetype(field) {
+			return value
+		}
+		selected, ok := l.describedField(n, name, value, []int{index}, field.Type())
+		if !ok {
+			selected = l.flatField(n, name, selected, []int{index}, field.Type())
+		}
+		value = l.ownHandles(selected, n)
+	}
+	return value
+}
+
+// inArchetype reports whether the current archetype stores field or, when it is
+// an embedded struct, a part of it.
+func (l *lowerer) inArchetype(field *types.Var) bool {
+	if _, exists := l.archetypeFields[field]; exists {
+		return true
+	}
+	record, ok := field.Type().Underlying().(*types.Struct)
+	if !ok || !field.Embedded() {
+		return false
+	}
+	for part := range record.Fields() {
+		if l.inArchetype(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// methodReceiver is the receiver that method, found at index in the type of
+// value, takes when it is called on value.
+func (l *lowerer) methodReceiver(n ast.Node, method *types.Func, value lowerValue, index []int) lowerValue {
+	if len(index) < 2 {
+		return value
+	}
+	value = l.embeddedField(n, method.Name(), value, index[:len(index)-1])
+	if value.type_ == nil || value.interface_ != nil {
+		return value
+	}
+	if !isPointerType(method.Signature().Recv().Type()) || isPointerType(value.type_) {
+		value = l.read(value, n)
+	}
+	return l.adaptReceiver(n, method, value)
+}
+
+// concreteMethod finds the method of the type of value that implements method,
+// and its receiver.
+func (l *lowerer) concreteMethod(n ast.Node, method *types.Func, value lowerValue) (*types.Func, lowerValue) {
+	object, index, _ := types.LookupFieldOrMethod(value.type_, true, method.Pkg(), method.Name())
+	concrete, _ := object.(*types.Func)
+	if concrete == nil {
+		return nil, value
+	}
+	return concrete, l.methodReceiver(n, concrete, value, index)
+}
+
 func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lowerValue {
+	if index := l.pkg.TypesInfo.Selections[selector].Index(); len(index) > 1 {
+		return l.methodReceiver(selector, fn, l.base(selector.X), index)
+	}
 	signature, _ := fn.Type().(*types.Signature)
 	lowerReceiver := l.expr
 	if signature != nil && signature.Recv() != nil && isPointerType(signature.Recv().Type()) && !isPointerType(l.resolveType(l.pkg.TypesInfo.TypeOf(selector.X))) {
 		lowerReceiver = l.operand
 	}
-	receiver := lowerReceiver(selector.X)
+	return l.adaptReceiver(selector.X, fn, lowerReceiver(selector.X))
+}
+
+// adaptReceiver makes receiver the pointer or the value that fn takes.
+func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue) lowerValue {
+	signature, _ := fn.Type().(*types.Signature)
 	if isContainerValue(receiver) || receiver.stream != nil {
 		return receiver
 	}
 	if signature == nil || signature.Recv() == nil {
-		return l.materializeVar("call.receiver", receiver, selector.X)
+		return l.materializeVar("call.receiver", receiver, n)
 	}
 	declared := types.Unalias(signature.Recv().Type())
 	if pointer, ok := declared.(*types.Pointer); ok {
 		if _, alreadyPointer := types.Unalias(receiver.type_).(*types.Pointer); !alreadyPointer {
 			if receiver.levelGlobal != nil {
-				handle := scalarValue(l.pure(resource.RuntimeFunctionAdd, selector.X, receiver.levelGlobal.base, ir.Const{Value: 1}), types.Typ[types.Int])
+				handle := scalarValue(l.pure(resource.RuntimeFunctionAdd, n, receiver.levelGlobal.base, ir.Const{Value: 1}), types.Typ[types.Int])
 				receiver = lowerValue{type_: pointer, persistentPointer: &persistentPointerValue{
 					handle: handle, storage: receiver.levelGlobal.storage, target: receiver.levelGlobal.declaration,
 					read: receiver.levelGlobal.read, write: receiver.levelGlobal.write,
@@ -6161,42 +6284,42 @@ func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lower
 				return receiver
 			}
 			if receiver.pointerLoad != nil {
-				return l.addressPointerLoad(receiver.pointerLoad, pointer, selector.X)
+				return l.addressPointerLoad(receiver.pointerLoad, pointer, n)
 			}
 			if receiver.aggregateLoad != nil {
-				return l.addressAggregatePointerLoad(receiver.aggregateLoad, pointer, selector.X)
+				return l.addressAggregatePointerLoad(receiver.aggregateLoad, pointer, n)
 			}
-			receiver = l.materializeAddressableVar("call.receiver", receiver, selector.X)
+			receiver = l.materializeAddressableVar("call.receiver", receiver, n)
 			receiver.type_ = pointer
 		}
 		return receiver
 	}
 	if pointer, ok := types.Unalias(receiver.type_).(*types.Pointer); ok {
 		if receiver.persistentPointer != nil {
-			receiver = l.loadPersistentPointer(receiver, pointer, selector.X)
+			receiver = l.loadPersistentPointer(receiver, pointer, n)
 			receiver.type_ = pointer.Elem()
 			if l.containsAggregateDescriptor(receiver.type_) {
-				receiver = l.attachLevelGlobalAggregate(receiver, selector.X)
+				receiver = l.attachLevelGlobalAggregate(receiver, n)
 			}
 		} else if receiver.aggregatePointer != nil {
-			receiver = l.loadAggregatePointer(receiver, pointer, selector.X)
-			return l.copyAggregateVar("call.receiver", receiver, selector.X)
+			receiver = l.loadAggregatePointer(receiver, pointer, n)
+			return l.copyAggregateVar("call.receiver", receiver, n)
 		}
 		if receiver.aggregate != nil {
 			receiver.type_ = pointer.Elem()
-			return l.copyAggregateVar("call.receiver", receiver, selector.X)
+			return l.copyAggregateVar("call.receiver", receiver, n)
 		}
 		if receiver.pointer != nil {
-			receiver = l.loadPointer(receiver, pointer, selector.X)
+			receiver = l.loadPointer(receiver, pointer, n)
 		} else {
 			receiver.type_ = pointer.Elem()
 		}
 	}
 	if receiver.aggregate != nil {
-		return l.copyAggregateVar("call.receiver", receiver, selector.X)
+		return l.copyAggregateVar("call.receiver", receiver, n)
 	}
 	copy := l.allocVar("call.receiver", signature.Recv().Type())
-	l.store(copy, receiver, selector.X)
+	l.store(copy, receiver, n)
 	return copy
 }
 
@@ -9151,6 +9274,9 @@ func (l *lowerer) inlineStaticCallable(call *ast.CallExpr, callable *staticCalla
 	if callable.function != nil {
 		if callable.receiver != nil {
 			args = append([]callArgument{*callable.receiver}, args...)
+		} else if callable.index != nil && len(args) != 0 {
+			receiver := l.methodReceiver(call, callable.function, args[0].value, callable.index)
+			args = append([]callArgument{{value: receiver}}, args[1:]...)
 		}
 		return l.inlineCallArgumentsAs(call, callable.function, args, callable.resultType)
 	}
@@ -9172,14 +9298,7 @@ func (l *lowerer) inlineInterfaceMethodExpression(call *ast.CallExpr, method *ty
 		l.errorAt(call, "interface method expression %s requires a finite concrete receiver", method.FullName())
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
 	}
-	object, _, _ := types.LookupFieldOrMethod(receiver.type_, true, method.Pkg(), method.Name())
-	concrete, _ := object.(*types.Func)
-	if concrete == nil {
-		l.errorAt(call, "concrete type %s does not implement interface method %s", receiver.type_, method.Name())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
-	}
-	arguments := append([]callArgument{{value: receiver}}, remaining...)
-	return l.inlineCallArguments(call, concrete, arguments)
+	return l.callConcreteMethod(call, method, receiver, remaining)
 }
 
 func (l *lowerer) extendContainerCall(n *ast.CallExpr, fn *types.Func) lowerValue {
@@ -10173,7 +10292,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		} else {
 			receiver := args[arg].value
 			receiver.type_ = l.resolveType(sourceSig.Recv().Type())
-			if frame.reboundValues[sourceSig.Recv()] && isPointerType(receiver.type_) {
+			if isPointerType(receiver.type_) && (frame.reboundValues[sourceSig.Recv()] || canChange(receiver)) {
 				l.bindParameter(sourceSig.Recv(), receiver, sourceSig.Recv().Name(), n)
 			} else {
 				frame.vars[sourceSig.Recv()] = receiver
@@ -11048,10 +11167,14 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		}
 		return
 	}
-	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && isFunctionType(l.pkg.TypesInfo.TypeOf(n.Lhs[0])) {
+	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && isFunctionType(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Lhs[0]))) {
 		if indexed, ok := n.Lhs[0].(*ast.IndexExpr); ok {
 			array := l.expr(indexed.X)
 			index := l.expr(indexed.Index)
+			if array.callableArray == nil {
+				l.rejectFunctionAssignment(n)
+				return
+			}
 			callable, callableOK := l.staticCallable(n.Rhs[0])
 			if !callableOK {
 				l.errorAt(n.Rhs[0], "function assignment requires a statically finite callable target")
@@ -11242,7 +11365,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			values[i].type_ = objectType
 			if frame.reboundValues[object] || values[i].aggregatePointer != nil {
 				identifier := n.Lhs[i].(*ast.Ident)
-				l.bind(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier))
+				l.bind(object, l.fixPointer(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier)))
 			} else {
 				l.bind(object, values[i])
 			}
