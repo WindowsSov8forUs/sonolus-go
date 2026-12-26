@@ -5401,7 +5401,9 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 		return &staticCallable{literal: literal, pkg: l.pkg, captures: captures, callables: callables, substitutions: l.captureTypeSubstitutions()}, true
 	}
 	if indexed, ok := expr.(*ast.IndexExpr); ok {
-		if _, callableArray := callableArrayType(l.resolveType(l.pkg.TypesInfo.TypeOf(indexed.X))); callableArray {
+		collection := l.resolveType(l.pkg.TypesInfo.TypeOf(indexed.X))
+		_, callableArray := callableArrayType(collection)
+		if slice, ok := types.Unalias(collection).Underlying().(*types.Slice); callableArray || ok && isFunctionType(l.resolveType(slice.Elem())) {
 			value := l.expr(indexed)
 			return value.callable, value.callable != nil
 		}

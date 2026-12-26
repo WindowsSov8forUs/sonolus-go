@@ -2696,3 +2696,20 @@ func (d *DeferredArguments) UpdateSequential() {
 	pair = pairOf(Mem.A1, 2)
 	kept.Part = &paired{Mem.A1, 2}
 }
+
+type VariadicFunctions struct {
+	play.Archetype `archetype:"name=VariadicFunctions"`
+}
+
+// The functions of a variadic parameter can be called and stored by index.
+func (v *VariadicFunctions) UpdateSequential() {
+	Mem.O0 = func(index int, steps ...func(float64) float64) float64 {
+		step := steps[index]
+		return steps[0](1)*100 + step(2)
+	}(int(Mem.A0)-2, func(x float64) float64 { return x + Mem.A0 }, func(x float64) float64 { return x * Mem.A1 })
+	func(stores ...func(float64)) {
+		if stores[1] != nil {
+			stores[1](7)
+		}
+	}(func(x float64) { Mem.O1 = x }, func(x float64) { Mem.O2 = x })
+}
