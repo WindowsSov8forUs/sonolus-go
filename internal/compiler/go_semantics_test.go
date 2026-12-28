@@ -229,3 +229,32 @@ func TestShadowedNilAndFallthrough(t *testing.T) {
 		},
 	})
 }
+
+func TestEmbeddedPointerFields(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "two_level_embedded_pointer_rw_and_addr",
+			top:  "type Leaf struct{ X float64 }\ntype Mid struct {\n\tQ float64\n\t*Leaf\n}\ntype Top struct {\n\tR float64\n\t*Mid\n}",
+			body: "leaf := Leaf{X: n.In}\ntop := Top{R: 1, Mid: &Mid{Q: 2, Leaf: &leaf}}\np := &top.X\n*p += 4\ntop.X += 3\nn.Out = leaf.X",
+			in:   5,
+			want: 12,
+		},
+		{
+			name:   "pkg_obj_embedded_pointer_rw",
+			rawSrc: "//go:build play\n\npackage main\n\nimport \"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n\ntype Leaf struct{ X float64 }\ntype Mid struct {\n\tQ float64\n\t*Leaf\n}\ntype Outer struct {\n\tR float64\n\t*Mid\n}\n\nvar gLeaf = &Leaf{X: 5}\nvar gMid = &Mid{Q: 3, Leaf: gLeaf}\nvar gOuter = &Outer{R: 1, Mid: gMid}\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut float64 `archetype:\"memory\"`\n\tIn  float64 `archetype:\"memory\"`\n}\n\nfunc (n *Note) Preprocess() {}\n\nfunc (n *Note) UpdateSequential() {\n\tgOuter.X += n.In\n\tn.Out = gLeaf.X + gOuter.Q\n}\n",
+			in:     4,
+			want:   12,
+		},
+		{
+			name:   "embedded_entity_view_field_rw",
+			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\ntype Wrap struct {\n\tTag float64\n\t*Note\n}\n\nfunc (n *Note) UpdateSequential() {\n\tw := Wrap{Tag: 1, Note: sonolus.EntityRef[Note]{Index: 0}.Get()}\n\tw.Shared = n.In + 6\n\tn.Out = w.Shared\n}\n",
+			in:     7,
+			want:   13,
+		},
+		{
+			name:    "embedded_entity_view_field_addr_rejected",
+			rawSrc:  "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\ntype Wrap struct {\n\t*Note\n}\n\nfunc (n *Note) UpdateSequential() {\n\tw := Wrap{Note: sonolus.EntityRef[Note]{Index: 0}.Get()}\n\tp := &w.Shared\n\t_ = p\n}\n",
+			wantErr: "EntityRef.Get fields cannot be addressed",
+		},
+	})
+}

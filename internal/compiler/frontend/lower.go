@@ -6199,7 +6199,7 @@ func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path 
 		global := base.levelGlobal
 		declaration, baseExpr := global.declaration, global.base
 		currentType := base.type_
-		for _, index := range path {
+		for step, index := range path {
 			record, ok := types.Unalias(currentType).Underlying().(*types.Struct)
 			if !ok || index < 0 || index >= record.NumFields() {
 				l.errorAt(n, "level global selector %s cannot be derived from %s", name, currentType)
@@ -6214,6 +6214,11 @@ func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path 
 				baseExpr = l.pure(resource.RuntimeFunctionAdd, n, baseExpr, ir.Const{Value: float64(child.RelativeOffset)})
 			}
 			declaration, currentType = child, child.Type
+			if step+1 < len(path) && declaration.PersistentKind == "pointer" {
+				next := l.lowerLevelGlobalValue(n, declaration, global.storage, baseExpr, global.read, global.write)
+				next.type_ = record.Field(index).Type()
+				return l.describedField(n, name, next, path[step+1:], field)
+			}
 		}
 		return l.lowerLevelGlobalValue(n, declaration, global.storage, baseExpr, global.read, global.write), true
 	}
@@ -6236,6 +6241,20 @@ func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path 
 			loadPath = append(loadPath, base.aggregateLoad.path...)
 		}
 		for step, index := range path {
+			// Stepping into an embedded entity view, pointer, or level/package object restarts field selection there.
+			if step > 0 && value.entity != nil && len(value.slots) == 1 {
+				if object := fieldAtPath(value.type_, path[step:]); object != nil {
+					return l.selectEntityView(n, object, value), true
+				}
+			}
+			if step > 0 && (value.aggregatePointer != nil || value.persistentPointer != nil || value.levelGlobal != nil) {
+				if rest, ok := l.describedField(n, name, value, path[step:], field); ok {
+					return rest, true
+				}
+			}
+			if value.aggregate == nil && isPointerType(value.type_) {
+				return l.flatField(n, name, value, path[step:], field), true
+			}
 			if value.aggregate == nil { // The rest of the path has no descriptors.
 				value = l.flatField(n, name, value, path[step:], field)
 				for _, rest := range path[step:] {
@@ -6279,6 +6298,25 @@ func (l *lowerer) flatField(n ast.Node, name string, base lowerValue, path []int
 		l.errorAt(n, "selector %s base has no runtime type", name)
 		return zeroValue(field)
 	}
+	if len(path) > 1 {
+		current := base.type_
+		for step, at := range path[:len(path)-1] {
+			record, ok := types.Unalias(current).Underlying().(*types.Struct)
+			if !ok || at < 0 || at >= record.NumFields() {
+				break
+			}
+			current = record.Field(at).Type()
+			if binding, ok := l.entityBinding(current); ok {
+				view := l.flatField(n, name, base, path[:step+1], current)
+				view.type_, view.entity = current, &entityReferenceValue{binding: binding}
+				object := fieldAtPath(current, path[step+1:])
+				if object == nil {
+					return zeroValue(field)
+				}
+				return l.selectEntityView(n, object, view)
+			}
+		}
+	}
 	offset := 0
 	st, _ := types.Unalias(base.type_).Underlying().(*types.Struct)
 	for _, index := range path {
@@ -6309,6 +6347,32 @@ func (l *lowerer) flatField(n ast.Node, name string, base lowerValue, path []int
 		base.entity = &entityReferenceValue{binding: binding}
 	}
 	return base
+}
+
+// fieldAtPath follows embedded struct or pointer steps from t and returns the final field.
+func fieldAtPath(t types.Type, path []int) *types.Var {
+	var field *types.Var
+	for _, index := range path {
+		if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+			t = pointer.Elem()
+		}
+		record, ok := types.Unalias(t).Underlying().(*types.Struct)
+		if !ok || index < 0 || index >= record.NumFields() {
+			return nil
+		}
+		field = record.Field(index)
+		t = field.Type()
+	}
+	return field
+}
+
+func (l *lowerer) selectEntityView(n ast.Node, object *types.Var, view lowerValue) lowerValue {
+	if sel, ok := n.(*ast.SelectorExpr); ok {
+		if binding, ok := l.embeddedArchetype(object); ok {
+			return l.entityViewBase(sel, view, binding)
+		}
+	}
+	return l.entityReferenceField(n, object, view)
 }
 
 // embeddedField selects the embedded field at path in value. The bases and the
