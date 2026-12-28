@@ -326,3 +326,29 @@ func TestTypeSwitchCopies(t *testing.T) {
 		},
 	})
 }
+
+func TestValueMethodThroughPointer(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "iface_ptr_calls_value_method_copy",
+			top:  "type Bump interface{ Inc() float64 }\ntype Box struct{ X float64 }\nfunc (b Box) Inc() float64 {\n\tb.X += 10\n\treturn b.X\n}",
+			body: "box := Box{X: n.In}\nvar r Bump = &box\ngot := r.Inc()\nn.Out = got*100 + box.X",
+			in:   3,
+			want: 1303,
+		},
+		{
+			name: "generic_constraint_ptr_calls_value_method_copy",
+			top:  "type Bump interface{ Inc() float64 }\ntype Box struct{ X float64 }\nfunc (b Box) Inc() float64 {\n\tb.X += 10\n\treturn b.X\n}\nfunc callBump[T Bump](v T) float64 { return v.Inc() }",
+			body: "box := Box{X: n.In}\ngot := callBump(&box)\nn.Out = got*100 + box.X",
+			in:   4,
+			want: 1404,
+		},
+		{
+			name:   "iface_nil_ptr_value_method_terminates",
+			top:    "type Bump interface{ Inc() float64 }\ntype Box struct{ X float64 }\nfunc (b Box) Inc() float64 { return b.X + 1 }",
+			body:   "var p *Box\nvar r Bump = p\nn.Out = 42\n_ = r.Inc()\nn.Out = 99",
+			checks: RuntimeChecksNone,
+			want:   42,
+		},
+	})
+}

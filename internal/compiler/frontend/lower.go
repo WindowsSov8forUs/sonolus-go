@@ -6485,7 +6485,11 @@ func (l *lowerer) concreteMethod(n ast.Node, method *types.Func, value lowerValu
 	if concrete == nil {
 		return nil, value
 	}
-	return concrete, l.methodReceiver(n, concrete, value, index)
+	receiver := l.methodReceiver(n, concrete, value, index)
+	if !isPointerType(concrete.Signature().Recv().Type()) && isPointerType(receiver.type_) && receiver.entity == nil {
+		receiver = l.adaptReceiver(n, concrete, receiver)
+	}
+	return concrete, receiver
 }
 
 func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lowerValue {
