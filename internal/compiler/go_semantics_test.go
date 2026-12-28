@@ -212,3 +212,20 @@ func (n NotePtr) UpdateSequential() {
 		},
 	})
 }
+
+func TestShadowedNilAndFallthrough(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "shadowed_nil_ident_and_composite",
+			body: "nil := n.In + 3\npair := [2]float64{nil, nil * 2}\nn.Out = pair[0] + pair[1]",
+			in:   4,
+			want: 21,
+		},
+		{
+			name: "labeled_and_empty_stmt_fallthrough",
+			body: "switch 1 {\ncase 1:\n\tn.Out = n.In\n\tif false {\n\t\tgoto L\n\t}\nL:\n\tfallthrough\n\t;\ncase 2:\n\tn.Out += 10\ndefault:\n\tn.Out = -1\n}",
+			in:   5,
+			want: 15,
+		},
+	})
+}

@@ -4125,7 +4125,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{expr}}
 	case *ast.Ident:
-		if n.Name == "nil" {
+		if _, ok := l.pkg.TypesInfo.Uses[n].(*types.Nil); ok {
 			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), nilPointer: true}
 		}
 		obj := l.pkg.TypesInfo.ObjectOf(n)
@@ -5080,7 +5080,7 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 				index++
 				continue
 			}
-			if identifier, nilValue := valueExpression.(*ast.Ident); nilValue && identifier.Name == "nil" {
+			if identifier, nilValue := valueExpression.(*ast.Ident); nilValue && l.pkg.TypesInfo.Types[identifier].IsNil() {
 				index++
 				continue
 			}
@@ -11092,13 +11092,30 @@ func (l *lowerer) bindCase(object types.Object, value lowerValue, source ast.Exp
 	frame.vars[object] = value
 }
 
+func fallsThrough(body []ast.Stmt) bool {
+	for index := len(body) - 1; index >= 0; index-- {
+		statement := body[index]
+		for {
+			labeled, ok := statement.(*ast.LabeledStmt)
+			if !ok {
+				break
+			}
+			statement = labeled.Stmt
+		}
+		if _, empty := statement.(*ast.EmptyStmt); empty {
+			continue
+		}
+		branch, ok := statement.(*ast.BranchStmt)
+		return ok && branch.Tok == token.FALLTHROUGH
+	}
+	return false
+}
+
 func staticSwitchClause(pkg *packages.Package, n *ast.SwitchStmt) (*ast.CaseClause, bool) {
 	for _, raw := range n.Body.List {
 		clause := raw.(*ast.CaseClause)
-		if len(clause.Body) != 0 {
-			if branch, ok := clause.Body[len(clause.Body)-1].(*ast.BranchStmt); ok && branch.Tok == token.FALLTHROUGH {
-				return nil, false
-			}
+		if fallsThrough(clause.Body) {
+			return nil, false
 		}
 	}
 	var tag constant.Value
