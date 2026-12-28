@@ -227,10 +227,19 @@ func persistentLevelGlobalTypeNode(t types.Type, name, kind, storage string) (*L
 // lead to it. A pointer back to one of them would never end.
 func persistentLevelGlobalTypeWithin(t types.Type, name, kind, storage string, enclosing []types.Type) (*LevelGlobalFieldDeclaration, error) {
 	declaration := &LevelGlobalFieldDeclaration{GoName: name, Kind: kind, Storage: storage, Type: t}
+	if kind != "package" && isScopeZeroSizeType(t) {
+		return declaration, fmt.Errorf("%s", scopeZeroSizePointerTargetError(nil, t))
+	}
 	if _, _, _, container := containerTypes(t); container {
 		return declaration, fmt.Errorf("persistent pointer target %s cannot contain catalog containers", t)
 	}
 	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		if containsScopeEntityView(pointer.Elem()) {
+			return declaration, fmt.Errorf("%s", scopeEntityViewStorageError(name))
+		}
+		if kind != "package" && isScopeZeroSizeType(pointer.Elem()) {
+			return declaration, fmt.Errorf("%s", scopeZeroSizePointerTargetError(nil, pointer.Elem()))
+		}
 		target, err := persistentLevelGlobalTypeWithin(pointer.Elem(), name+".*", kind, storage, enclosing)
 		if err != nil {
 			return declaration, err
@@ -308,6 +317,9 @@ func sameLevelGlobalLayout(left, right *LevelGlobalFieldDeclaration) bool {
 
 func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.Var, name, kind, storage string, absoluteOffset int) (*LevelGlobalFieldDeclaration, []error) {
 	declaration := &LevelGlobalFieldDeclaration{GoName: name, Kind: kind, Storage: storage, Offset: absoluteOffset, Type: t, Object: object}
+	if containsScopeEntityView(t) {
+		return declaration, []error{fmt.Errorf("%s: %s", name, scopeEntityViewStorageError(name))}
+	}
 	containerKind, keyType, elementType, container := containerTypes(t)
 	if container {
 		capacity, err := levelGlobalContainerCapacity(value, t, name, containerKind)

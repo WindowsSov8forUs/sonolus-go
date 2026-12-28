@@ -292,6 +292,10 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		c.errs = append(c.errs, fmt.Errorf("%s: exports are only available in play mode", fieldPath))
 		return
 	}
+	if containsScopeEntityView(field.Type()) {
+		c.errs = append(c.errs, fmt.Errorf("%s: %s", fieldPath, scopeEntityViewStorageError(fieldPath)))
+		return
+	}
 	size := 0
 	var err error
 	persistentKind := ""
@@ -544,6 +548,11 @@ func lowerArchetypeCallbacks(packagesByTypes map[*types.Package]*packages.Packag
 		callbackPkg := packagesByTypes[fn.Pkg()]
 		if callbackPkg == nil {
 			callbackPkg = pkg
+		}
+		recvType := fn.Type().(*types.Signature).Recv().Type()
+		if _, isPtr := types.Unalias(recvType).Underlying().(*types.Pointer); !isPtr {
+			errs = append(errs, fmt.Errorf("%s: %s", callbackPkg.Fset.Position(fn.Pos()), scopeCallbackReceiverError(fn.Name(), scopeTypeString(fn.Pkg(), recvType))))
+			continue
 		}
 		decl := findFuncDecl(callbackPkg, fn)
 		jobs = append(jobs, callbackJob{key: key, fn: fn, pkg: callbackPkg, decl: decl})

@@ -7,11 +7,15 @@ import (
 	"go/printer"
 	"go/token"
 	"go/types"
+	"math"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
 
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/catalog"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/ir"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/source"
 )
 
 const sonolusRootPkg = "github.com/WindowsSov8forUs/sonolus-go/v2/sonolus"
@@ -1551,14 +1555,473 @@ func (sc *scopeChecker) checkDirectOnlySymbol(expr ast.Expr, stack []ast.Node) {
 	}
 }
 
+func scopeEntityViewStorageError(where string) string {
+	return fmt.Sprintf("an entity view cannot be stored in %s; use EntityRef[T] and call Get", where)
+}
+
+func scopeZeroSizePointerTargetError(pkg *types.Package, elem types.Type) string {
+	return fmt.Sprintf("type %s takes no space and cannot be a pointer target", scopeTypeString(pkg, elem))
+}
+
+func zeroSizePointerElem(t types.Type) types.Type {
+	return zeroSizePointerElemWithin(t, map[types.Type]bool{})
+}
+
+func zeroSizePointerElemWithin(t types.Type, seen map[types.Type]bool) types.Type {
+	if t == nil {
+		return nil
+	}
+	un := types.Unalias(t)
+	if isSonolusType(un) || isEntityViewType(un) || seen[un] {
+		return nil
+	}
+	seen[un] = true
+	switch u := un.Underlying().(type) {
+	case *types.Pointer:
+		if isScopeZeroSizeType(u.Elem()) {
+			return u.Elem()
+		}
+		return zeroSizePointerElemWithin(u.Elem(), seen)
+	case *types.Array:
+		return zeroSizePointerElemWithin(u.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if found := zeroSizePointerElemWithin(u.Field(i).Type(), seen); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+func (l *lowerer) reportCurrentEntityError(node ast.Node) {
+	l.errorAt(node, "the current entity can only be used directly, passed as a plain argument, or assigned to a new variable; use CurrentEntityRef[T]() to store or compare it")
+}
+
+func scopeCallbackReceiverError(cbName, recvType string) string {
+	return fmt.Sprintf("callback %s must have a pointer receiver; write func (n *%s) %s(...)", cbName, recvType, cbName)
+}
+
+func scopeIteratorDirectCallError() string {
+	return "this iterator can only be used with range"
+}
+
+func isAllowedIteratorYield(c *staticCallable) bool {
+	if c == nil {
+		return false
+	}
+	if c.yield != nil || c.isExtendYield {
+		return true
+	}
+	if len(c.alternatives) == 0 {
+		return false
+	}
+	for _, alt := range c.alternatives {
+		if !isAllowedIteratorYield(alt) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *lowerer) checkFuncScopeLiteral(pkg *packages.Package, lit *ast.FuncLit, sig *types.Signature) bool {
+	if pkg == nil || lit == nil || lit.Body == nil || sig == nil {
+		return true
+	}
+	if l.checkedScopes == nil {
+		l.checkedScopes = map[string]bool{}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "lit:%p", lit)
+	if len(l.typeSubstitutions) > 0 {
+		subs := l.captureTypeSubstitutions()
+		keys := make([]string, 0, len(subs))
+		for tp, actual := range subs {
+			keys = append(keys, types.TypeString(tp, nil)+"="+types.TypeString(actual, nil))
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			b.WriteByte('|')
+			b.WriteString(k)
+		}
+	}
+	key := b.String()
+	if passed, ok := l.checkedScopes[key]; ok {
+		return passed
+	}
+	passed := l.checkFuncScope(pkg, nil, lit, lit.Type, lit.Body, sig)
+	l.rememberScope(key, passed)
+	return passed
+}
+
+func (l *lowerer) checkExpansionLimit(call ast.Node) bool {
+	l.expansions++
+	if l.expansions > 65536 {
+		if !l.expansionLimitHit {
+			l.expansionLimitHit = true
+			l.errorAt(call, "this callback expands to more than 65536 function calls; use a loop")
+		}
+		return false
+	}
+	return true
+}
+
+func (l *lowerer) noteIfStopCondition(n *ast.IfStmt) {
+	if n == nil || n.Init != nil || len(l.frames) == 0 {
+		return
+	}
+	frame := l.frames[len(l.frames)-1]
+	if frame.loops != 0 {
+		return
+	}
+	bin, ok := ast.Unparen(n.Cond).(*ast.BinaryExpr)
+	if !ok {
+		return
+	}
+	switch bin.Op {
+	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		frame.hadConstStopIf = true
+	}
+}
+
+func (l *lowerer) recursionCallFingerprint(args []callArgument) (string, bool) {
+	var result strings.Builder
+	for _, argument := range args {
+		if argument.value.variadic != nil {
+			if !argument.value.variadic.allConst {
+				return "", false
+			}
+			result.WriteString("[")
+			result.WriteString(argument.value.variadic.constFP)
+			result.WriteString("];")
+			continue
+		}
+		v := argument.value
+		if argument.callable != nil || v.nilPointer || v.pointer != nil || v.aggregatePointer != nil || v.persistentPointer != nil ||
+			v.interface_ != nil || v.container != nil || v.containerVariant != nil || v.entity != nil || v.callableArray != nil ||
+			v.aggregate != nil || isOrContainsScopeRef(l.resolveType(v.type_)) {
+			return "", false
+		}
+		for _, slot := range v.slots {
+			constant, ok := slot.(ir.Const)
+			if !ok {
+				return "", false
+			}
+			fmt.Fprintf(&result, "%016x,", math.Float64bits(constant.Value))
+		}
+		result.WriteByte(';')
+	}
+	return result.String(), true
+}
+
+func (l *lowerer) checkRecursion(call *ast.CallExpr, target any, stateTarget any, isGeneric bool, sig *types.Signature, args []callArgument) (recursiveCallKey, int, bool, bool) {
+	if l.activeFrameIdx == nil {
+		l.activeFrameIdx = map[any]int{}
+	}
+	prevIdx, active := l.activeFrameIdx[target]
+	if !active {
+		return recursiveCallKey{}, -1, false, true
+	}
+	if isGeneric && sig != nil {
+		for i := 0; i < sig.Results().Len(); i++ {
+			rt := l.resolveType(sig.Results().At(i).Type())
+			if containsUserFieldMatch(rt, isInterfaceType, map[types.Type]bool{}) {
+				l.errorAt(call, "recursion needs a concrete return type in a generic function; use a loop")
+				return recursiveCallKey{}, prevIdx, true, false
+			}
+		}
+	}
+	fingerprint, ok := l.recursionCallFingerprint(args)
+	if !ok {
+		l.errorAt(call, "recursion needs compile-time constant arguments without pointers; use a loop")
+		return recursiveCallKey{}, prevIdx, true, false
+	}
+	hasStop := false
+	for _, fr := range l.frames[prevIdx:] {
+		if fr.hadConstStopIf {
+			hasStop = true
+			break
+		}
+	}
+	if !hasStop {
+		l.errorAt(call, "recursion needs a single comparison as the stop condition; use a loop")
+		return recursiveCallKey{}, prevIdx, true, false
+	}
+	rk := recursiveCallKey{target: stateTarget, args: fingerprint}
+	if l.callStack[rk] {
+		l.errorAt(call, "recursion needs arguments that progress towards a stop condition; use a loop")
+		return recursiveCallKey{}, prevIdx, true, false
+	}
+	return rk, prevIdx, true, true
+}
+
+func typeHasPointerCycle(t types.Type) bool {
+	return typeHasPointerCycleWithin(t, nil)
+}
+
+func typeHasPointerCycleWithin(t types.Type, enclosing []types.Type) bool {
+	if t == nil {
+		return false
+	}
+	un := types.Unalias(t)
+	if isSonolusType(un) || isEntityViewType(un) {
+		return false
+	}
+	switch u := un.Underlying().(type) {
+	case *types.Pointer:
+		return typeHasPointerCycleWithin(u.Elem(), enclosing)
+	case *types.Array:
+		return typeHasPointerCycleWithin(u.Elem(), enclosing)
+	case *types.Struct:
+		if slices.ContainsFunc(enclosing, func(outer types.Type) bool { return types.Identical(outer, un) }) {
+			return true
+		}
+		next := append(slices.Clip(enclosing), un)
+		for i := 0; i < u.NumFields(); i++ {
+			if typeHasPointerCycleWithin(u.Field(i).Type(), next) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasAnyResourceHandle(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if containsResourceHandle(t) != "" {
+		return true
+	}
+	return containsType(t, func(x types.Type) bool {
+		if typeID(x) == rootID("Bucket") {
+			return true
+		}
+		named, ok := namedType(x)
+		return ok && (typeID(named) == rootID("Stream") || typeID(named) == rootID("StreamData"))
+	})
+}
+
+func scopeResourceHandleStorageError() string {
+	return "unsupported resource handle storage; use a declared field, return a handle from a helper, or index an array declared in the resource"
+}
+
+func scopePackageConstInitError(name string) string {
+	return fmt.Sprintf("package variable %s must have a constant initial value; set it in Preprocess", name)
+}
+
+func scopePackagePointerTargetError(name string) string {
+	return fmt.Sprintf("package pointer %s must point to a named type of your own; use &T{...} or new(T)", name)
+}
+
+func isUserNamedObjectType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj() != nil && named.Obj().Pkg() != nil && !isSonolusPkg(named.Obj().Pkg())
+}
+
+func isBuiltinNewCall(info *types.Info, call *ast.CallExpr) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	b, ok := info.ObjectOf(id).(*types.Builtin)
+	return ok && b.Name() == "new"
+}
+
+func (l *lowerer) hasInvalidPkgPtrAlloc(owner *packages.Package, variable *types.Var, visited map[*types.Var]bool) bool {
+	if owner == nil || variable == nil || visited[variable] {
+		return false
+	}
+	visited[variable] = true
+	initExpr, ok := variableInitializer(owner, variable)
+	if !ok || initExpr == nil {
+		return false
+	}
+	info := owner.TypesInfo
+	invalid := false
+	ast.Inspect(initExpr, func(n ast.Node) bool {
+		if invalid || n == nil {
+			return false
+		}
+		if e, ok := n.(ast.Expr); ok {
+			if tv, has := info.Types[e]; has && tv.Value != nil {
+				return false
+			}
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if isBuiltinNewCall(info, x) {
+				if len(x.Args) != 1 {
+					invalid = true
+					return false
+				}
+				arg := ast.Unparen(x.Args[0])
+				if !info.Types[arg].IsType() || !isUserNamedObjectType(info.TypeOf(arg)) {
+					invalid = true
+					return false
+				}
+				return false
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				comp, ok := ast.Unparen(x.X).(*ast.CompositeLit)
+				if !ok || !isUserNamedObjectType(info.TypeOf(comp)) {
+					invalid = true
+					return false
+				}
+			}
+		case *ast.Ident:
+			if refVar, ok := info.Uses[x].(*types.Var); ok && refVar.Pkg() != nil && !refVar.IsField() && !isSonolusPkg(refVar.Pkg()) {
+				refOwner := l.packages[refVar.Pkg()]
+				if refOwner == nil {
+					return true
+				}
+				if isNonViewPointer(refVar.Type()) {
+					_, refHasInit := variableInitializer(refOwner, refVar)
+					if !isUserNamedObjectType(refVar.Type().Underlying().(*types.Pointer).Elem()) || !refHasInit {
+						invalid = true
+						return false
+					}
+				}
+				if l.hasInvalidPkgPtrAlloc(refOwner, refVar, visited) {
+					invalid = true
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return invalid
+}
+
+func (l *lowerer) hasNonConstPkgInitAST(owner *packages.Package, variable *types.Var, visited map[*types.Var]bool) bool {
+	if owner == nil || variable == nil || visited[variable] {
+		return false
+	}
+	visited[variable] = true
+	initExpr, ok := variableInitializer(owner, variable)
+	if !ok || initExpr == nil {
+		return false
+	}
+	info := owner.TypesInfo
+	bad := false
+	ast.Inspect(initExpr, func(n ast.Node) bool {
+		if bad || n == nil {
+			return false
+		}
+		if e, ok := n.(ast.Expr); ok {
+			if tv, has := info.Types[e]; has && tv.Value != nil {
+				return false
+			}
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			fun := ast.Unparen(x.Fun)
+			if tv, has := info.Types[fun]; has && (tv.IsType() || tv.IsBuiltin()) {
+				return true
+			}
+			bad = true
+			return false
+		case *ast.BinaryExpr:
+			if x.Op == token.EQL || x.Op == token.NEQ {
+				xt := info.TypeOf(x.X)
+				yt := info.TypeOf(x.Y)
+				xNil := info.Types[ast.Unparen(x.X)].IsNil()
+				yNil := info.Types[ast.Unparen(x.Y)].IsNil()
+				if (isInterfaceType(xt) && !isInterfaceType(yt) && !yNil) || (isInterfaceType(yt) && !isInterfaceType(xt) && !xNil) {
+					bad = true
+					return false
+				}
+			}
+		case *ast.Ident:
+			if refVar, ok := info.Uses[x].(*types.Var); ok && refVar.Pkg() != nil && !refVar.IsField() && !isSonolusPkg(refVar.Pkg()) {
+				refOwner := l.packages[refVar.Pkg()]
+				if l.hasNonConstPkgInitAST(refOwner, refVar, visited) {
+					bad = true
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return bad
+}
+
+func (l *lowerer) checkPackageVarScope(object types.Object, node ast.Node) (lowerValue, bool) {
+	variable, ok := object.(*types.Var)
+	if !ok || variable.Pkg() == nil || variable.IsField() || isSonolusPkg(variable.Pkg()) {
+		return lowerValue{}, false
+	}
+	owner := l.packages[variable.Pkg()]
+	if owner == nil {
+		return lowerValue{}, false
+	}
+	target := l.resolveType(variable.Type())
+	if l.isCompileTimeOnlyValueType(target) || typeID(target) == rootID("ROMFile") {
+		return lowerValue{}, false
+	}
+	if named, ok := types.Unalias(target).(*types.Named); ok {
+		if _, marker, _ := primaryDeclarationMarker(named); marker {
+			return lowerValue{}, false
+		}
+	}
+	if containsScopeEntityView(target) {
+		l.errorAt(node, "%s", scopeEntityViewStorageError("package variable "+variable.Name()))
+		return l.placeholderValue(target, node), true
+	}
+	if typeHasPointerCycle(target) {
+		l.errorAt(node, "type %s of package variable %s cannot contain a pointer to itself", scopeTypeString(l.pkg.Types, target), variable.Name())
+		return l.placeholderValue(target, node), true
+	}
+	if l.hasNonConstPkgInitAST(owner, variable, map[*types.Var]bool{}) {
+		l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
+		return l.placeholderValue(target, node), true
+	}
+	if isNonViewPointer(target) {
+		ptr := target.Underlying().(*types.Pointer)
+		_, hasInit := variableInitializer(owner, variable)
+		if !isUserNamedObjectType(ptr.Elem()) || !hasInit || l.hasInvalidPkgPtrAlloc(owner, variable, map[*types.Var]bool{}) {
+			l.errorAt(node, "%s", scopePackagePointerTargetError(variable.Name()))
+			return l.placeholderValue(target, node), true
+		}
+		if l.packagePointers[variable] == nil {
+			binding, err := source.NewASTTracer(owner).EvalObject(variable)
+			if err != nil {
+				l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
+				return l.placeholderValue(target, node), true
+			}
+			if binding.Value.Kind != source.StaticPointer {
+				l.errorAt(node, "%s", scopePackagePointerTargetError(variable.Name()))
+				return l.placeholderValue(target, node), true
+			}
+		}
+	}
+	return lowerValue{}, false
+}
+
+// derefCurrentEntity marks the content of the current entity: it is a value, not the pointer.
+func derefCurrentEntity(v lowerValue) lowerValue {
+	if v.isCurrentEntity {
+		v.isCurrentEntity, v.isCurrentEntityBaseVal = false, true
+	}
+	return v
+}
+
 // scopeState is what a loop that is lowered again must forget together with its errors.
 type scopeState struct {
-	failed      int
-	placeholder bool
+	failed, expansions    int
+	limitHit, placeholder bool
 }
 
 func (l *lowerer) scopeState() scopeState {
-	return scopeState{len(l.failedScopes), l.usedPlaceholder}
+	return scopeState{len(l.failedScopes), l.expansions, l.expansionLimitHit, l.usedPlaceholder}
 }
 
 func (l *lowerer) restoreScopeState(s scopeState) {
@@ -1566,7 +2029,7 @@ func (l *lowerer) restoreScopeState(s scopeState) {
 		delete(l.checkedScopes, key)
 	}
 	l.failedScopes = l.failedScopes[:s.failed]
-	l.usedPlaceholder = s.placeholder
+	l.expansions, l.expansionLimitHit, l.usedPlaceholder = s.expansions, s.limitHit, s.placeholder
 }
 
 func (l *lowerer) rememberScope(key string, passed bool) {

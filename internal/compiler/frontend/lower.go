@@ -25,29 +25,31 @@ import (
 )
 
 type lowerValue struct {
-	type_             types.Type
-	slots             []ir.Expr
-	places            []ir.Place
-	multi             []lowerValue
-	container         *containerValue
-	variadic          *variadicValue
-	entity            *entityReferenceValue
-	entityField       bool
-	callable          *staticCallable
-	callableArray     *callableArrayValue
-	stream            *streamValue
-	pointer           *pointerValue
-	persistentPointer *persistentPointerValue
-	pointerLoad       *pointerLoad
-	nilPointer        bool
-	interface_        *interfaceValue
-	containerVariant  *finiteVariant[lowerValue]
-	aggregate         *aggregateValue
-	aggregatePointer  *finiteVariant[lowerValue]
-	aggregateLoad     *aggregatePointerLoadValue
-	levelGlobal       *levelGlobalValue
-	immutablePackage  bool
-	poisoned          bool
+	type_                  types.Type
+	slots                  []ir.Expr
+	places                 []ir.Place
+	multi                  []lowerValue
+	container              *containerValue
+	variadic               *variadicValue
+	entity                 *entityReferenceValue
+	entityField            bool
+	callable               *staticCallable
+	callableArray          *callableArrayValue
+	stream                 *streamValue
+	pointer                *pointerValue
+	persistentPointer      *persistentPointerValue
+	pointerLoad            *pointerLoad
+	nilPointer             bool
+	interface_             *interfaceValue
+	containerVariant       *finiteVariant[lowerValue]
+	aggregate              *aggregateValue
+	aggregatePointer       *finiteVariant[lowerValue]
+	aggregateLoad          *aggregatePointerLoadValue
+	levelGlobal            *levelGlobalValue
+	immutablePackage       bool
+	isCurrentEntity        bool
+	isCurrentEntityBaseVal bool
+	poisoned               bool
 }
 
 type aggregateValue struct {
@@ -369,8 +371,8 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 	}
 	binding, err := source.NewASTTracer(owner).EvalObject(variable)
 	if err != nil {
-		l.errorAt(node, "package value %s requires a pure static initializer", variable.Name())
-		return lowerValue{}, true
+		l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
+		return l.placeholderValue(target, node), true
 	}
 	if binding.Value.Kind == source.StaticPointer && binding.Value.Pointer != nil && binding.Value.Pointer.Object != nil {
 		if declaration := l.packageGlobals[binding.Value.Pointer.Object]; declaration != nil && len(binding.Value.Pointer.Path) == 0 {
@@ -381,8 +383,8 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 	}
 	value, ok := l.lowerStaticRuntimeValue(binding.Value, target, node)
 	if !ok {
-		l.errorAt(node, "package value %s contains data that is not representable in callbacks", variable.Name())
-		return lowerValue{}, true
+		l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
+		return l.placeholderValue(target, node), true
 	}
 	value.immutablePackage = true
 	return value, true
@@ -935,6 +937,12 @@ func (l *lowerer) storeInterfaceValue(destination, source lowerValue, node ast.N
 		destination = l.newInterfaceValue("interface", destination.type_, node)
 	}
 	variant := destination.interface_
+	if source.isCurrentEntity {
+		l.reportCurrentEntityError(node)
+		variant.poisoned = true
+		destination.poisoned = true
+		return destination
+	}
 	if source.poisoned || (source.interface_ != nil && source.interface_.poisoned) {
 		variant.poisoned = true
 		destination.poisoned = true
@@ -1107,6 +1115,18 @@ func (l *lowerer) lowerLevelGlobalValue(node ast.Node, declaration *LevelGlobalF
 			},
 		}
 	}
+	if declaration.Size == 0 && !isScopeZeroSizeType(declaration.Type) {
+		if containsScopeEntityView(declaration.Type) {
+			l.errorAt(node, "%s", scopeEntityViewStorageError(declaration.GoName))
+		} else if elem := zeroSizePointerElem(declaration.Type); elem != nil {
+			l.errorAt(node, "%s", scopeZeroSizePointerTargetError(l.pkg.Types, elem))
+		} else if hasAnyResourceHandle(declaration.Type) {
+			l.errorAt(node, "%s", scopeResourceHandleStorageError())
+		} else {
+			l.errorAt(node, "%s cannot be stored in level or entity storage", scopeTypeString(l.pkg.Types, declaration.Type))
+		}
+		return l.placeholderValue(declaration.Type, node)
+	}
 	value := lowerValue{type_: declaration.Type, slots: make([]ir.Expr, declaration.Size), places: make([]ir.Place, declaration.Size)}
 	if len(declaration.Fields) != 0 || len(declaration.Elements) != 0 {
 		value.levelGlobal = &levelGlobalValue{declaration: declaration, storage: storage, base: base, read: read, write: write}
@@ -1205,6 +1225,8 @@ type variadicValue struct {
 	element   types.Type
 	elements  []lowerValue
 	callables []*staticCallable
+	constFP   string
+	allConst  bool
 	// array holds the elements when the parameter is written or selects pointers.
 	array *lowerValue
 }
@@ -1228,6 +1250,7 @@ type staticCallable struct {
 	touchIter       *touchIterator
 	resultType      types.Type
 	frozenTag       bool
+	isExtendYield   bool
 	intrinsic       func(*ast.CallExpr, *callArgument, []callArgument) lowerValue
 }
 
@@ -1280,13 +1303,14 @@ type touchIterator struct {
 // loop body, which is a part of the function that contains the loop: owner to
 // callStack are the state there.
 type rangeYield struct {
-	statement *ast.RangeStmt
-	active    lowerValue
-	label     string
-	owner     *lowerFrame
-	pkg       *packages.Package
-	labels    map[string]labeledTargets
-	callStack map[any]bool
+	statement      *ast.RangeStmt
+	active         lowerValue
+	label          string
+	owner          *lowerFrame
+	pkg            *packages.Package
+	labels         map[string]labeledTargets
+	callStack      map[any]bool
+	activeFrameIdx map[any]int
 	// exit is the number, from 1 on, of the way in exits the body took out of the
 	// loop. It has no storage if the iterator then has nothing left to run.
 	exit  lowerValue
@@ -1383,29 +1407,6 @@ func (l *lowerer) callTypeArgument(call *ast.CallExpr, index int) (types.Type, b
 	return value, value != nil
 }
 
-func staticCallFingerprint(args []callArgument) (string, bool) {
-	var result strings.Builder
-	for _, argument := range args {
-		if argument.value.variadic != nil {
-			// "f(values...)" passes the same elements again.
-			fmt.Fprintf(&result, "%p;", argument.value.variadic)
-			continue
-		}
-		if argument.callable != nil || isContainerValue(argument.value) || argument.value.entity != nil {
-			return "", false
-		}
-		for _, slot := range argument.value.slots {
-			constant, ok := slot.(ir.Const)
-			if !ok {
-				return "", false
-			}
-			fmt.Fprintf(&result, "%016x,", math.Float64bits(constant.Value))
-		}
-		result.WriteByte(';')
-	}
-	return result.String(), true
-}
-
 type containerValue struct {
 	kind           string
 	capacity       int
@@ -1443,6 +1444,7 @@ type lowerFrame struct {
 	hasGoto          bool
 	mutableCallables map[types.Object]bool
 	mutableValues    map[types.Object]bool
+	writtenValues    map[types.Object]bool
 	reboundValues    map[types.Object]bool
 	checkedAsserts   map[ast.Expr]assertionCheck
 	addressedValues  map[types.Object]bool
@@ -1451,6 +1453,7 @@ type lowerFrame struct {
 	callableResult   *staticCallable
 	interfaceResult  bool
 	isHelper         bool
+	hadConstStopIf   bool
 	loops            int
 	start            lowerPosition
 	returnBlock      *ir.Block
@@ -1516,6 +1519,9 @@ type lowerer struct {
 	checkedScopes             map[string]bool
 	usedPlaceholder           bool
 	failedScopes              []string
+	activeFrameIdx            map[any]int
+	expansions                int
+	expansionLimitHit         bool
 	dynamicDepth              int
 	checks                    RuntimeChecks
 	errs                      []error
@@ -1646,6 +1652,7 @@ func (l *lowerer) prepareCallableMutability(frame *lowerFrame, body *ast.BlockSt
 
 func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockStmt) {
 	frame.mutableValues = map[types.Object]bool{}
+	frame.writtenValues = map[types.Object]bool{}
 	frame.reboundValues = map[types.Object]bool{}
 	frame.checkedAsserts = checkedAssertions(frame.pkg, body)
 	frame.addressedValues = map[types.Object]bool{}
@@ -1657,6 +1664,7 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 		}
 		if object, ok := frame.pkg.TypesInfo.ObjectOf(identifier).(*types.Var); ok {
 			frame.mutableValues[object] = true
+			frame.writtenValues[object] = true
 		}
 	}
 	// Nested closures share captured variables. Object identities keep their own
@@ -1667,7 +1675,7 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 			for _, target := range node.Lhs {
 				markMutable(target)
 				// ":=" also assigns the variables that exist already.
-				if identifier, ok := target.(*ast.Ident); ok && frame.pkg.TypesInfo.Defs[identifier] == nil {
+				if identifier, ok := ast.Unparen(target).(*ast.Ident); ok && frame.pkg.TypesInfo.Defs[identifier] == nil {
 					if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
 						frame.reboundValues[object] = true
 					}
@@ -1677,7 +1685,7 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 			if node.Tok == token.ASSIGN {
 				for _, target := range []ast.Expr{node.Key, node.Value} {
 					markMutable(target)
-					if identifier, ok := target.(*ast.Ident); ok && identifier.Name != "_" {
+					if identifier, ok := ast.Unparen(target).(*ast.Ident); ok && identifier.Name != "_" {
 						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
 							frame.reboundValues[object] = true
 						}
@@ -1697,7 +1705,11 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 			}
 		case *ast.CallExpr:
 			if node.Ellipsis.IsValid() {
-				markMutable(node.Args[len(node.Args)-1])
+				if identifier := assignedRootIdentifier(node.Args[len(node.Args)-1]); identifier != nil {
+					if object, ok := frame.pkg.TypesInfo.ObjectOf(identifier).(*types.Var); ok {
+						frame.mutableValues[object] = true
+					}
+				}
 			}
 		case *ast.Ident:
 			if object, ok := frame.pkg.TypesInfo.Uses[node].(*types.Var); ok {
@@ -3401,11 +3413,17 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 		l.bind(obj, l.storeInterfaceValue(l.newInterfaceVarValue(name, parameterType, node), value, node))
 		return
 	}
+	if value.isCurrentEntity && l.frames[len(l.frames)-1].reboundValues[obj] {
+		l.reportCurrentEntityError(node)
+		value.isCurrentEntity = false
+	}
 	if l.isAggregatePointerType(parameterType) && (isAggregatePointerValue(value) || value.nilPointer) {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
 		if frame.reboundValues[obj] || canChange(value) {
-			l.bind(obj, l.fixPointer(obj, l.copyAggregatePointerValue(name, value, node)))
+			bound := l.fixPointer(obj, l.copyAggregatePointerValue(name, value, node))
+			bound.isCurrentEntity = value.isCurrentEntity
+			l.bind(obj, bound)
 		} else {
 			l.bind(obj, value)
 		}
@@ -3435,7 +3453,9 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 			l.bind(obj, value)
 			return
 		}
-		l.bind(obj, l.copyPointerVariable(obj, name, value, node))
+		bound := l.copyPointerVariable(obj, name, value, node)
+		bound.isCurrentEntity = value.isCurrentEntity
+		l.bind(obj, bound)
 		return
 	}
 	if isContainerValue(value) {
@@ -3474,17 +3494,34 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 // bindVariadic binds a variadic parameter. "f(values...)" shares the elements of
 // values with the caller.
 func (l *lowerer) bindVariadic(object types.Object, parameterType types.Type, args []callArgument, node ast.Node) {
+	for _, arg := range args {
+		if arg.value.isCurrentEntity {
+			l.reportCurrentEntityError(node)
+			break
+		}
+	}
 	if len(args) == 1 && args[0].value.variadic != nil {
-		l.bind(object, args[0].value)
+		forwarded := args[0].value
+		if l.frames[len(l.frames)-1].writtenValues[object] && forwarded.variadic.allConst {
+			copied := *forwarded.variadic
+			copied.allConst = false
+			forwarded.variadic = &copied
+		}
+		l.bind(object, forwarded)
 		return
 	}
 	slice, _ := types.Unalias(parameterType).Underlying().(*types.Slice)
 	element := l.resolveType(slice.Elem())
 	descriptor := isPointerType(element) || isInterfaceType(element) || l.containsAggregateDescriptor(element)
 	_, functions := callableArrayType(element)
-	assigned := l.frames[len(l.frames)-1].mutableValues[object]
+	frame := l.frames[len(l.frames)-1]
+	assigned := frame.mutableValues[object]
 	stored := len(args) != 0 && !isFunctionType(element) && !functions && !isContainerType(element) && !l.containsEntityView(element) && (descriptor || assigned)
-	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args))}
+	constFP, allConst := "", false
+	if !frame.writtenValues[object] {
+		constFP, allConst = l.recursionCallFingerprint(args)
+	}
+	variadic := &variadicValue{element: slice.Elem(), elements: make([]lowerValue, len(args)), callables: make([]*staticCallable, len(args)), constFP: constFP, allConst: allConst}
 	for index, arg := range args {
 		if isContainerValue(arg.value) && assigned {
 			// Unlike copyArgument, this does not note which container it is: an
@@ -4061,6 +4098,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 			return v
 		}
+		if value, ok := l.checkPackageVarScope(obj, n); ok {
+			return value
+		}
 		if value, ok := l.packageCallableArray(obj, n); ok {
 			return value
 		}
@@ -4093,7 +4133,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			v.type_ = pointer.Elem()
-			return v
+			return derefCurrentEntity(v)
 		}
 		if v.aggregatePointer != nil {
 			pointer, ok := types.Unalias(v.type_).(*types.Pointer)
@@ -4124,7 +4164,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		v.type_ = pointer.Elem()
-		return v
+		return derefCurrentEntity(v)
 	case *ast.UnaryExpr:
 		upcast := n.Op == token.AND && l.markEntityBaseUse(n.X)
 		lowerOperand := l.expr
@@ -4166,8 +4206,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				l.errorAt(n, "address operand is not representable as a DSL place")
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
+			wasCurrentBase := (v.isCurrentEntity || v.isCurrentEntityBaseVal) && isArchetypeStruct(v.type_)
 			v = l.freezePointerValue(v, n)
 			v.type_ = l.pkg.TypesInfo.TypeOf(n)
+			v.isCurrentEntity = wasCurrentBase
+			v.isCurrentEntityBaseVal = false
 			return v
 		}
 		if len(v.slots) != 1 {
@@ -4198,16 +4241,22 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 		}
 		a := l.expr(n.X)
+		aCur := a.isCurrentEntity
 		if a.entity != nil {
 			a = l.allocEntityView("binary.left.entity", a, n.X)
 		} else {
 			a = l.materialize("binary.left", a, n.X)
 		}
 		b := l.expr(n.Y)
+		bCur := b.isCurrentEntity
 		if b.entity != nil {
 			b = l.allocEntityView("binary.right.entity", b, n.Y)
 		} else {
 			b = l.materialize("binary.right", b, n.Y)
+		}
+		if (aCur && !b.nilPointer) || (bCur && !a.nilPointer) {
+			l.reportCurrentEntityError(n)
+			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		if n.Op == token.EQL || n.Op == token.NEQ {
 			var variant *interfaceValue
@@ -4301,6 +4350,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	case *ast.CompositeLit:
 		return l.composite(n)
 	case *ast.SelectorExpr:
+		if l.pkg.TypesInfo.Selections[n] == nil {
+			if value, ok := l.checkPackageVarScope(l.pkg.TypesInfo.ObjectOf(n.Sel), n); ok {
+				return value
+			}
+		}
 		if value, ok := l.packageCallableArray(l.pkg.TypesInfo.ObjectOf(n.Sel), n); ok {
 			return value
 		}
@@ -4369,7 +4423,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			if !ok {
 				value = l.flatField(n, n.Sel.Name, value, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
 			}
-			return l.storedField(n, field, value)
+			result := l.storedField(n, field, value)
+			result.isCurrentEntityBaseVal = (base.isCurrentEntity || base.isCurrentEntityBaseVal) && field.Embedded() && isArchetypeStruct(field.Type())
+			return result
 		}
 		l.errorAt(n, "unsupported selector %s", n.Sel.Name)
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -4524,6 +4580,16 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 		if base.stream != nil {
 			stream := indexedStreamValue(l, n, base.stream, arr.Elem(), ir.Const{Value: float64(start)})
 			return lowerStreamValue(l, n, arr.Elem(), stream)
+		}
+		if start+size > len(base.slots) || (base.places != nil && start+size > len(base.places)) {
+			if !base.poisoned || len(l.errs) == 0 {
+				if hasAnyResourceHandle(base.type_) {
+					l.errorAt(n, "%s", scopeResourceHandleStorageError())
+				} else {
+					l.errorAt(n, "array element layout mismatch: need %d slots, have %d", start+size, len(base.slots))
+				}
+			}
+			return l.placeholderValue(arr.Elem(), n)
 		}
 		v := lowerValue{type_: arr.Elem(), slots: base.slots[start : start+size], entityField: base.entityField, stream: base.stream, immutablePackage: base.immutablePackage}
 		if base.places != nil {
@@ -4975,6 +5041,10 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 				for i := 0; i < st.NumFields(); i++ {
 					if st.Field(i).Name() == name {
 						value := l.expr(kv.Value)
+						if value.isCurrentEntity {
+							l.reportCurrentEntityError(kv.Value)
+							break
+						}
 						if value.entity != nil {
 							binding, allowed := l.entityBinding(st.Field(i).Type())
 							if !allowed || binding.declaration != value.entity.binding.declaration {
@@ -4990,6 +5060,11 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 				}
 			} else if pos < len(values) {
 				value := l.expr(elt)
+				if value.isCurrentEntity {
+					l.reportCurrentEntityError(elt)
+					pos++
+					continue
+				}
 				if value.entity != nil {
 					binding, allowed := l.entityBinding(st.Field(pos).Type())
 					if !allowed || binding.declaration != value.entity.binding.declaration {
@@ -5029,6 +5104,11 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 				valueExpr = kv.Value
 			}
 			value := l.expr(valueExpr)
+			if value.isCurrentEntity {
+				l.reportCurrentEntityError(valueExpr)
+				index++
+				continue
+			}
 			if value.entity != nil {
 				binding, allowed := l.entityBinding(array.Elem())
 				if !allowed || binding.declaration != value.entity.binding.declaration {
@@ -5105,6 +5185,10 @@ func (l *lowerer) aggregateComposite(n *ast.CompositeLit, t types.Type) lowerVal
 		}
 		destination := result.aggregate.fields[fieldIndex]
 		source := l.expr(valueExpression)
+		if source.isCurrentEntity {
+			l.reportCurrentEntityError(valueExpression)
+			continue
+		}
 		switch {
 		case destination.aggregate != nil:
 			l.storeAggregate(destination, source, valueExpression)
@@ -6107,6 +6191,8 @@ func (l *lowerer) flatField(n ast.Node, name string, base lowerValue, path []int
 		l.errorAt(n, "selector %s base has no runtime type", name)
 		return zeroValue(field)
 	}
+	base.isCurrentEntity = false
+	base.isCurrentEntityBaseVal = false
 	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok {
 		if base.pointer != nil {
 			base = l.loadPointer(base, pointer, n)
@@ -6168,11 +6254,13 @@ func (l *lowerer) embeddedField(n ast.Node, name string, value lowerValue, path 
 			return value
 		}
 		field := record.Field(index)
+		wasCurrentBase := (value.isCurrentEntity || value.isCurrentEntityBaseVal) && field.Embedded() && isArchetypeStruct(field.Type())
 		selected, ok := l.describedField(n, name, value, []int{index}, field.Type())
 		if !ok {
 			selected = l.flatField(n, name, selected, []int{index}, field.Type())
 		}
 		value = l.ownHandles(l.storedField(n, field, selected), n)
+		value.isCurrentEntityBaseVal = wasCurrentBase
 	}
 	return value
 }
@@ -6227,6 +6315,7 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 	}
 	declared := types.Unalias(signature.Recv().Type())
 	if pointer, ok := declared.(*types.Pointer); ok {
+		wasCurrent := (receiver.isCurrentEntity || receiver.isCurrentEntityBaseVal) && isArchetypeStruct(pointer.Elem())
 		if _, alreadyPointer := types.Unalias(receiver.type_).(*types.Pointer); !alreadyPointer {
 			if receiver.levelGlobal != nil {
 				handle := scalarValue(l.pure(resource.RuntimeFunctionAdd, n, receiver.levelGlobal.base, ir.Const{Value: 1}), types.Typ[types.Int])
@@ -6245,6 +6334,8 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 			receiver = l.materializeAddressableVar("call.receiver", receiver, n)
 			receiver.type_ = pointer
 		}
+		receiver.isCurrentEntity = wasCurrent
+		receiver.isCurrentEntityBaseVal = false
 		return receiver
 	}
 	if pointer, ok := types.Unalias(receiver.type_).(*types.Pointer); ok {
@@ -7054,6 +7145,12 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		}
 		result.container = &containerValue{kind: kind, capacity: capacity, stride: stride, keySize: keySize, element: element, key: key, dataLocal: dataLocal}
 		return result
+	}
+	for i := 1; i < len(args); i++ {
+		if args[i].isCurrentEntity {
+			l.reportCurrentEntityError(n)
+			return l.placeholderValue(l.resolveType(l.pkg.TypesInfo.TypeOf(n)), n)
+		}
 	}
 	if len(args) != 0 && args[0].container == nil && args[0].containerVariant != nil {
 		receiver := args[0]
@@ -9219,6 +9316,12 @@ func (l *lowerer) inlineStaticCallable(call *ast.CallExpr, callable *staticCalla
 	if callable.yield != nil {
 		return l.inlineRangeYield(call, callable.yield, args)
 	}
+	if callable.iterator != nil || callable.streamIter != nil || callable.touchIter != nil {
+		if len(args) != 1 || !isAllowedIteratorYield(args[0].callable) {
+			l.errorAt(call, "%s", scopeIteratorDirectCallError())
+			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		}
+	}
 	if callable.iterator != nil {
 		l.settle(call, func() { l.inlineContainerIterator(call, callable.iterator, args) })
 		return lowerValue{}
@@ -9306,7 +9409,7 @@ func (l *lowerer) extendContainerValue(n *ast.CallExpr, receiver lowerValue, seq
 		places:    append(append([]ir.Place(nil), bufferSize.places...), ir.Places(backing)...),
 		container: &containerValue{kind: "VarArray", capacity: c.capacity, stride: c.stride, element: c.element, dataLocal: &first},
 	}
-	yield := &staticCallable{intrinsic: func(call *ast.CallExpr, _ *callArgument, arguments []callArgument) lowerValue {
+	yield := &staticCallable{isExtendYield: true, intrinsic: func(call *ast.CallExpr, _ *callArgument, arguments []callArgument) lowerValue {
 		if len(arguments) != 1 || arguments[0].callable != nil {
 			l.errorAt(call, "VarArray.Extend sequence must yield one value")
 			return scalarValue(ir.Const{}, types.Typ[types.Bool])
@@ -9619,12 +9722,12 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 
 // enterRangeBody goes from an iterator function back to the function with the loop.
 func (l *lowerer) enterRangeBody(yield *rangeYield) func() {
-	pkg, labels, callStack := l.pkg, l.labels, l.callStack
-	l.pkg, l.labels, l.callStack = yield.pkg, yield.labels, yield.callStack
+	pkg, labels, callStack, activeFrameIdx := l.pkg, l.labels, l.callStack, l.activeFrameIdx
+	l.pkg, l.labels, l.callStack, l.activeFrameIdx = yield.pkg, yield.labels, yield.callStack, yield.activeFrameIdx
 	l.frames, l.yields = append(l.frames, yield.owner), append(l.yields, yield)
 	return func() {
 		l.frames, l.yields = l.frames[:len(l.frames)-1], l.yields[:len(l.yields)-1]
-		l.pkg, l.labels, l.callStack = pkg, labels, callStack
+		l.pkg, l.labels, l.callStack, l.activeFrameIdx = pkg, labels, callStack, activeFrameIdx
 	}
 }
 
@@ -9632,7 +9735,7 @@ func (l *lowerer) enterRangeBody(yield *rangeYield) func() {
 func (l *lowerer) rangeFunc(n *ast.RangeStmt, label string, callable *staticCallable) {
 	yield := &rangeYield{
 		statement: n, label: label, owner: l.frames[len(l.frames)-1], pkg: l.pkg,
-		labels: maps.Clone(l.labels), callStack: maps.Clone(l.callStack),
+		labels: maps.Clone(l.labels), callStack: maps.Clone(l.callStack), activeFrameIdx: maps.Clone(l.activeFrameIdx),
 	}
 	yield.active = l.allocZeroed("range.yield.active", types.Typ[types.Bool], n)
 	l.store(yield.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
@@ -9763,6 +9866,9 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 		l.errorAt(call, "closure inline depth exceeds 256 calls")
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
 	}
+	if !l.checkExpansionLimit(call) {
+		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+	}
 	literal := callable.literal
 	oldPkg := l.pkg
 	if callable.pkg != nil {
@@ -9774,19 +9880,14 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 		l.errorAt(call, "immediate closure has no static signature")
 		return lowerValue{}
 	}
-	active := l.callStack[literal]
-	var recursionKey recursiveCallKey
+	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(call, literal, literal, false, sig, args)
+	if !recOK {
+		return l.placeholderValue(oldPkg.TypesInfo.TypeOf(call), call)
+	}
+	if !l.checkFuncScopeLiteral(l.pkg, literal, sig) {
+		return l.placeholderValue(oldPkg.TypesInfo.TypeOf(call), call)
+	}
 	if active {
-		fingerprint, static := staticCallFingerprint(args)
-		if !static {
-			l.errorAt(call, "recursive static closure call requires compile-time constant arguments")
-			return zeroValue(oldPkg.TypesInfo.TypeOf(call))
-		}
-		recursionKey = recursiveCallKey{target: literal, args: fingerprint}
-		if l.callStack[recursionKey] {
-			l.errorAt(call, "recursive static closure call repeats compile-time state")
-			return zeroValue(oldPkg.TypesInfo.TypeOf(call))
-		}
 		l.callStack[recursionKey] = true
 	}
 	l.callStack[literal] = true
@@ -9836,9 +9937,15 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 			frame.result = l.allocZeroed("closure.result", resultType, call)
 		}
 	}
+	l.activeFrameIdx[literal] = len(l.frames)
 	l.frames = append(l.frames, frame)
 	l.inlineCalls = append(l.inlineCalls, inlineCallSite{function: "immediate closure", pos: sourcePos(l.pkg, call.Pos())})
 	defer func() {
+		if active {
+			l.activeFrameIdx[literal] = prevFrameIdx
+		} else {
+			delete(l.activeFrameIdx, literal)
+		}
 		l.inlineCalls = l.inlineCalls[:len(l.inlineCalls)-1]
 		l.frames = l.frames[:len(l.frames)-1]
 	}()
@@ -10139,6 +10246,10 @@ func (l *lowerer) storeMultiHelperReturn(frame *lowerFrame, statement *ast.Retur
 		return
 	}
 	for index := range values {
+		if values[index].isCurrentEntity {
+			l.reportCurrentEntityError(statement)
+			return
+		}
 		frame.result.multi[index] = l.storeHelperResultCell(frame.result.multi[index], values[index], statement.Results[0])
 	}
 }
@@ -10152,20 +10263,8 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		l.errorAt(n, "helper inline depth exceeds 256 calls")
 		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 	}
-	active := l.callStack[fn]
-	var recursionKey recursiveCallKey
-	if active {
-		fingerprint, static := staticCallFingerprint(args)
-		if !static {
-			l.errorAt(n, "recursive helper call to %s requires compile-time constant arguments", fn.FullName())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-		}
-		recursionKey = recursiveCallKey{target: fn, args: fingerprint}
-		if l.callStack[recursionKey] {
-			l.errorAt(n, "recursive helper call to %s repeats compile-time state", fn.FullName())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-		}
-		l.callStack[recursionKey] = true
+	if !l.checkExpansionLimit(n) {
+		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(n), n)
 	}
 	pkg := l.packages[fn.Pkg()]
 	if pkg == nil {
@@ -10207,6 +10306,21 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	}
 	l.typeSubstitutions = append(l.typeSubstitutions, substitutions)
 	defer func() { l.typeSubstitutions = l.typeSubstitutions[:len(l.typeSubstitutions)-1] }()
+	origin := fn.Origin()
+	isGeneric := (sourceSig.TypeParams() != nil && sourceSig.TypeParams().Len() > 0)
+	if recv := sourceSig.Recv(); recv != nil {
+		rt := recv.Type()
+		if ptr, ok := types.Unalias(rt).(*types.Pointer); ok {
+			rt = ptr.Elem()
+		}
+		if named, ok := types.Unalias(rt).(*types.Named); ok && named.Origin().TypeParams() != nil && named.Origin().TypeParams().Len() > 0 {
+			isGeneric = true
+		}
+	}
+	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(n, origin, l.scopeCacheKey(fn, sourceSig), isGeneric, sourceSig, args)
+	if !recOK {
+		return l.placeholderValue(resultType, n)
+	}
 	oldPkg := l.pkg
 	l.pkg = pkg
 	defer func() { l.pkg = oldPkg }()
@@ -10247,13 +10361,19 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	l.prepareDeferredCalls(frame, decl.Body)
 	l.prepareCallableMutability(frame, decl.Body)
 	l.prepareValueParameterUsage(frame, decl.Body)
+	l.activeFrameIdx[origin] = len(l.frames)
 	l.frames = append(l.frames, frame)
-	l.callStack[fn] = true
+	if active {
+		l.callStack[recursionKey] = true
+	}
+	l.callStack[origin] = true
 	defer func() {
 		if active {
 			delete(l.callStack, recursionKey)
+			l.activeFrameIdx[origin] = prevFrameIdx
 		} else {
-			delete(l.callStack, fn)
+			delete(l.callStack, origin)
+			delete(l.activeFrameIdx, origin)
 		}
 		l.frames = l.frames[:len(l.frames)-1]
 	}()
@@ -10267,6 +10387,10 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 			if isPointerType(receiver.type_) && (frame.reboundValues[sourceSig.Recv()] || canChange(receiver)) {
 				l.bindParameter(sourceSig.Recv(), receiver, sourceSig.Recv().Name(), n)
 			} else {
+				if receiver.isCurrentEntity && frame.reboundValues[sourceSig.Recv()] {
+					l.reportCurrentEntityError(n)
+					receiver.isCurrentEntity = false
+				}
 				frame.vars[sourceSig.Recv()] = receiver
 			}
 		}
@@ -10660,6 +10784,10 @@ func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
 			l.errorAt(n, "EntityRef.Get view helper return requires exactly one result")
 		} else {
 			value := l.expr(n.Results[0])
+			if value.isCurrentEntity {
+				l.reportCurrentEntityError(n.Results[0])
+				return
+			}
 			if value.entity == nil && !value.nilPointer {
 				l.errorAt(n.Results[0], "EntityRef.Get view helper must return an entity view")
 			} else {
@@ -10677,6 +10805,10 @@ func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
 			l.errorAt(n, "aggregate pointer helper return requires exactly one result")
 		} else {
 			value := l.expr(n.Results[0])
+			if value.isCurrentEntity {
+				l.reportCurrentEntityError(n.Results[0])
+				return
+			}
 			if !isAggregatePointerValue(value) && !value.nilPointer {
 				l.errorAt(n.Results[0], "aggregate pointer helper must return an aggregate address or nil")
 			} else {
@@ -10693,6 +10825,10 @@ func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
 			l.errorAt(n, "pointer helper return requires exactly one result")
 		} else {
 			value := l.expr(n.Results[0])
+			if value.isCurrentEntity {
+				l.reportCurrentEntityError(n.Results[0])
+				return
+			}
 			if !isStaticPointer(value) {
 				l.errorAt(n.Results[0], "pointer helper must return a statically known address")
 			} else {
@@ -11328,12 +11464,18 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			skipStore[i] = true
 			continue
 		}
+		if values[i].isCurrentEntity && l.frames[len(l.frames)-1].reboundValues[object] {
+			l.reportCurrentEntityError(n.Lhs[i])
+			values[i].isCurrentEntity = false
+		}
 		if l.isAggregatePointerType(objectType) && (isAggregatePointerValue(values[i]) || values[i].nilPointer) {
 			frame := l.frames[len(l.frames)-1]
 			values[i].type_ = objectType
 			if frame.reboundValues[object] || values[i].aggregatePointer != nil {
 				identifier := n.Lhs[i].(*ast.Ident)
-				l.bind(object, l.fixPointer(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier)))
+				bound := l.fixPointer(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier))
+				bound.isCurrentEntity = values[i].isCurrentEntity
+				l.bind(object, bound)
 			} else {
 				l.bind(object, values[i])
 			}
@@ -11343,7 +11485,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if isStaticPointer(values[i]) {
 			values[i].type_ = objectType
 			identifier := n.Lhs[i].(*ast.Ident)
-			l.bind(object, l.copyPointerVariable(object, identifier.Name, values[i], identifier))
+			bound := l.copyPointerVariable(object, identifier.Name, values[i], identifier)
+			bound.isCurrentEntity = values[i].isCurrentEntity
+			l.bind(object, bound)
 			skipStore[i] = true
 			continue
 		}
@@ -11378,6 +11522,20 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 	for i, lhs := range n.Lhs {
 		if skipStore[i] {
 			continue
+		}
+		if newObjects[i] == nil {
+			if values[i].isCurrentEntity || destinations[i].isCurrentEntity {
+				l.reportCurrentEntityError(lhs)
+				continue
+			}
+			if identifier, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+				if obj := l.pkg.TypesInfo.ObjectOf(identifier); obj != nil {
+					if existing, exists := l.lookup(obj); exists && existing.isCurrentEntity {
+						l.reportCurrentEntityError(lhs)
+						continue
+					}
+				}
+			}
 		}
 		if newObjects[i] == nil && l.isFunctionTarget(lhs) {
 			l.rejectFunctionAssignment(lhs)
@@ -11627,6 +11785,7 @@ func (l *lowerer) ifStmt(n *ast.IfStmt) {
 		l.stmt(n.Init)
 	}
 	if condition, ok := constantBool(l.pkg, n.Cond); ok {
+		l.noteIfStopCondition(n)
 		if condition {
 			l.stmts(n.Body.List)
 		} else if n.Else != nil {
@@ -11640,6 +11799,7 @@ func (l *lowerer) ifStmt(n *ast.IfStmt) {
 	}
 	if len(cond.slots) == 1 {
 		if constant, ok := cond.slots[0].(ir.Const); ok {
+			l.noteIfStopCondition(n)
 			if constant.Value != 0 {
 				l.stmts(n.Body.List)
 			} else if n.Else != nil {
@@ -12071,6 +12231,10 @@ func (l *lowerer) assignRangeValues(targets []ast.Expr, op token.Token, values [
 }
 
 func (l *lowerer) storeRangeValue(destination, value lowerValue, target ast.Expr) {
+	if destination.isCurrentEntity || value.isCurrentEntity {
+		l.reportCurrentEntityError(target)
+		return
+	}
 	if l.isFunctionTarget(target) {
 		l.rejectFunctionAssignment(target)
 	} else if destination.aggregateLoad != nil {
@@ -12182,7 +12346,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	if resources != nil {
 		resourceIDs = resources.FieldIDs
 	}
-	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{fn: true}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypes: archetypes}
+	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{fn.Origin(): true}, activeFrameIdx: map[any]int{fn.Origin(): 0}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypes: archetypes}
 	if !l.checkFuncScope(pkg, fn, decl.Name, decl.Type, decl.Body, sig) {
 		sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 		return nil, false, l.errs
@@ -12208,6 +12372,11 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 		}
 		receiver := l.currentEntity(decl, owner, stored)
 		receiver.type_ = sig.Recv().Type()
+		receiver.isCurrentEntity = true
+		if frame.reboundValues[sig.Recv()] {
+			l.reportCurrentEntityError(decl)
+			receiver.isCurrentEntity = false
+		}
 		frame.vars[sig.Recv()] = receiver
 	}
 	if sig.Results().Len() == 1 {

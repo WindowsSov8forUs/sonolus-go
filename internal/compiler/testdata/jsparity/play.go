@@ -2783,17 +2783,17 @@ func (*AssignedContainers) UpdateSequential() {
 		}
 		Mem.O1 = lists[0].Get(0)
 	}(list)
-	Mem.O2 = assignedList(2, list, other)
+	Mem.O2 = assignedList(list, other)
 	Mem.O3 = list.Get(0)
 }
 
-func assignedList(count int, lists ...sonolus.VarArray[float64]) float64 {
-	if count == 0 {
-		lists[0] = lists[1]
-		return 0
-	}
-	assignedList(count-1, lists...)
+func assignedList(lists ...sonolus.VarArray[float64]) float64 {
+	assignedListAssign(lists...)
 	return lists[0].Get(0)
+}
+
+func assignedListAssign(lists ...sonolus.VarArray[float64]) {
+	lists[0] = lists[1]
 }
 
 type GenericElements struct {

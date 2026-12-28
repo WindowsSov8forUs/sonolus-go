@@ -193,6 +193,36 @@ func TestScopeRules(t *testing.T) {
 			name: "r10_ok",
 			src:  scopePlayProgram(sonolusImp, "", "v := sonolus.NewArraySet[int](2)\nv.Add(1)\nn.Mem = float64(v.Len())"),
 		},
+		// Rule 11
+		{
+			name:    "r11_bad",
+			src:     scopePlayProgram(sonolusImp, "type Store struct {\n\tsonolus.LevelMemoryResource\n\tE *Note\n}\nvar MemStore = Store{}", "n.Mem = 1"),
+			wantErr: "an entity view cannot be stored in",
+		},
+		{
+			name: "r11_ok",
+			src:  scopePlayProgram(sonolusImp, "type Store struct {\n\tsonolus.LevelMemoryResource\n\tR sonolus.EntityRef[Note]\n}\nvar MemStore = Store{}", "n.Mem = MemStore.R.Get().Val"),
+		},
+		// Rule 12
+		{
+			name:    "r12_bad",
+			src:     scopePlayProgram("", "", "a := [1]*Note{n}\n_ = a"),
+			wantErr: "the current entity can only be used directly, passed as a plain argument, or assigned to a new variable",
+		},
+		{
+			name: "r12_ok",
+			src:  scopePlayProgram("", "func step(q *Note) { q.Mem = q.Val + 1 }", "m := n\nstep(m)"),
+		},
+		// Rule 13
+		{
+			name:    "r13_bad",
+			src:     scopePlayProgram("", "func (n Note) Preprocess() {}", "n.Mem = 1"),
+			wantErr: "callback Preprocess must have a pointer receiver",
+		},
+		{
+			name: "r13_ok",
+			src:  scopePlayProgram("", "type HelperVal float64\nfunc (v HelperVal) Preprocess() float64 { return float64(v) + 1 }", "n.Mem = HelperVal(n.Val).Preprocess()"),
+		},
 		// Rule 14
 		{
 			name:    "r14_bad",
@@ -202,6 +232,16 @@ func TestScopeRules(t *testing.T) {
 		{
 			name: "r14_ok",
 			src:  scopePlayProgram(sonolusImp, "", "q := sonolus.EntityRef[Note]{Index: 0}.Get()\ngoto next\nnext:\nq = sonolus.EntityRef[Note]{Index: 1}.Get()\nn.Mem = q.Val"),
+		},
+		// Rule 15
+		{
+			name:    "r15_bad",
+			src:     scopePlayProgram("", "func walk(k int) float64 {\n\tif k == 0 || k == 1 { return 1 }\n\treturn walk(k - 1)\n}", "n.Mem = walk(3)"),
+			wantErr: "recursion needs a single comparison as the stop condition",
+		},
+		{
+			name: "r15_ok",
+			src:  scopePlayProgram("", "func walk(k int) float64 {\n\tif k <= 1 { return 1 }\n\treturn walk(k-1) + 1\n}", "n.Mem = walk(3)"),
 		},
 		// Rule 16
 		{
@@ -223,11 +263,35 @@ func TestScopeRules(t *testing.T) {
 			name: "r17_ok",
 			src:  scopePlayProgram("", "", "(play.Debug.Log)(1)\nf := func(x float64) { play.Debug.Log(x) }\nf(1)"),
 		},
+		// Rule 18
+		{
+			name:    "r18_bad",
+			src:     scopePlayProgram(sonolusImp, "", "v := sonolus.NewVarArray[float64](2)\nv.Append(3)\nv.Values()(func(x float64) bool { n.Mem += x; return true })"),
+			wantErr: "this iterator can only be used with range",
+		},
+		{
+			name: "r18_ok",
+			src:  scopePlayProgram(sonolusImp, "", "v := sonolus.NewVarArray[float64](2)\nv.Append(3)\ns := v.Values()\nfor x := range s { n.Mem += x }"),
+		},
+		// Rule 19
+		{
+			name:    "r19_bad",
+			src:     scopePlayProgram("", "func initVal() float64 { return 3 }\nvar gVal = initVal()", "n.Mem = gVal"),
+			wantErr: "package variable gVal must have a constant initial value",
+		},
+		{
+			name: "r19_ok",
+			src:  scopePlayProgram("", "type Box struct{ X float64 }\nvar gBox = &Box{X: 3}\nfunc (n *Note) Preprocess() {}", "n.Mem = gBox.X"),
+		},
 		// Loop re-lowering scope state rollback
 		{
 			name:    "loop_relower_bad",
 			src:     scopePlayProgram(sonolusImp, "func bad(k float64) float64 {\n\tvar u sonolus.VarArray[float64]\n\t_ = u\n\treturn k\n}", "x, y, z := 1.0, 2.0, 3.0\np, q, r := &x, &x, &x\nfor i := 0; i < 3; i++ {\n\tn.Mem += *p + bad(n.Val)\n\tp = q\n\tq = r\n\tr = &y\n\tif n.Val > 2 { r = &z }\n}"),
 			wantErr: "container variable u must have a value where it is declared",
+		},
+		{
+			name: "loop_relower_ok",
+			src:  scopePlayProgram("", "func f0(x float64) float64 { return x + 1 }\nfunc f1(x float64) float64 { return f0(x) + f0(x+1) }\nfunc f2(x float64) float64 { return f1(x) + f1(x+1) }\nfunc f3(x float64) float64 { return f2(x) + f2(x+1) }\nfunc f4(x float64) float64 { return f3(x) + f3(x+1) }\nfunc f5(x float64) float64 { return f4(x) + f4(x+1) }\nfunc f6(x float64) float64 { return f5(x) + f5(x+1) }\nfunc f7(x float64) float64 { return f6(x) + f6(x+1) }\nfunc f8(x float64) float64 { return f7(x) + f7(x+1) }\nfunc f9(x float64) float64 { return f8(x) + f8(x+1) }\nfunc f10(x float64) float64 { return f9(x) + f9(x+1) }\nfunc f11(x float64) float64 { return f10(x) + f10(x+1) }\nfunc f12(x float64) float64 { return f11(x) + f11(x+1) }\nfunc f13(x float64) float64 { return f12(x) + f12(x+1) }\n", "x, y, z := 1.0, 2.0, 3.0\np, q, r := &x, &x, &x\nfor i := 0; i < 3; i++ {\n\tn.Mem += *p + f13(n.Val) + f12(n.Val)\n\tp = q\n\tq = r\n\tr = &y\n\tif n.Val > 2 { r = &z }\n}"),
 		},
 	}
 	runScopeRuleTable(t, cases)

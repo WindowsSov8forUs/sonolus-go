@@ -1581,7 +1581,7 @@ func TestParseDeclarationsAcceptsStaticFunctionVariable(t *testing.T) {
 
 func TestParseDeclarationsRejectsRecursiveHelpers(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidrecursion")
-	if err == nil || !strings.Contains(err.Error(), "recursive helper call") || strings.Count(err.Error(), "inlined from") < 2 {
+	if err == nil || !strings.Contains(err.Error(), "recursion needs") || strings.Count(err.Error(), "inlined from") < 2 {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

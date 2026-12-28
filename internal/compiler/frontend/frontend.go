@@ -236,6 +236,9 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 			if !namedType || named == nil || !userTypes[named.Obj().Pkg()] {
 				return
 			}
+			if typeHasPointerCycle(targetObject.Type) {
+				return
+			}
 			if !staticZeroObjectGraph(targetObject.Value, map[*source.StaticObject]bool{}) {
 				return
 			}
