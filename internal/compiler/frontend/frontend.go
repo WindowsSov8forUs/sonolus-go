@@ -232,7 +232,7 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 			if _, exists := out.PackageGlobals[targetObject]; exists {
 				return
 			}
-			named, namedType := targetObject.Type.(*types.Named)
+			named, namedType := types.Unalias(targetObject.Type).(*types.Named)
 			if !namedType || named == nil || !userTypes[named.Obj().Pkg()] {
 				return
 			}

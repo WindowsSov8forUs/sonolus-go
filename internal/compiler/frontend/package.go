@@ -41,7 +41,7 @@ func packageNamedTypes(pkg *packages.Package) []*types.Named {
 	result := make([]*types.Named, 0)
 	for _, name := range names {
 		obj, ok := pkg.Types.Scope().Lookup(name).(*types.TypeName)
-		if !ok {
+		if !ok || obj.IsAlias() {
 			continue
 		}
 		if named, ok := namedType(obj.Type()); ok {

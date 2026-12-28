@@ -12500,7 +12500,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 			stored[field.Object] = field
 		}
 		owner := sig.Recv().Type()
-		if pointer, ok := owner.(*types.Pointer); ok {
+		if pointer, ok := types.Unalias(owner).(*types.Pointer); ok {
 			owner = pointer.Elem()
 		}
 		receiver := l.currentEntity(decl, owner, stored)

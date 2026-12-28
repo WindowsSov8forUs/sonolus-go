@@ -33,7 +33,7 @@ func validateTag(where string, tag tagValue, flags, items []string) []error {
 }
 
 func namedType(t types.Type) (*types.Named, bool) {
-	if p, ok := t.(*types.Pointer); ok {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = p.Elem()
 	}
 	n, ok := types.Unalias(t).(*types.Named)

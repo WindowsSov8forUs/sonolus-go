@@ -217,7 +217,7 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 					continue
 				}
 				base, ok := types.Unalias(field.Type()).(*types.Named)
-				if !ok || field.Type() != base {
+				if !ok {
 					c.errs = append(c.errs, fmt.Errorf("%s: archetype base must be a directly embedded named struct type", fieldPath))
 				} else if c.result.BaseNamed != nil {
 					c.errs = append(c.errs, fmt.Errorf("%s: multiple archetype bases are not allowed", named.Obj().Name()))
@@ -239,7 +239,8 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 				continue
 			}
 			mixin, ok := types.Unalias(field.Type()).(*types.Named)
-			if !ok || field.Type() != mixin {
+			if !ok {
+				c.rejectPointerMixin(field, fieldPath)
 				continue
 			}
 			if _, ok := mixin.Underlying().(*types.Struct); !ok {
@@ -262,6 +263,34 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 		}
 		c.collectField(named, field, st.Tag(i), fieldPath)
 	}
+}
+
+// rejectPointerMixin reports storage tags that an embedded pointer would hide.
+func (c *archetypeFieldCollector) rejectPointerMixin(field *types.Var, path string) {
+	named, ok := namedType(field.Type())
+	if !ok || !hasStorageTag(named, map[*types.Named]bool{}) {
+		return
+	}
+	c.errs = append(c.errs, fmt.Errorf("%s: a struct with archetype storage tags must be embedded by value; use %s", path, named.Obj().Name()))
+}
+
+func hasStorageTag(named *types.Named, seen map[*types.Named]bool) bool {
+	record, ok := named.Underlying().(*types.Struct)
+	if !ok || seen[named] {
+		return false
+	}
+	seen[named] = true
+	for index := range record.NumFields() {
+		if _, ok := archetypeTag(record.Tag(index)); ok {
+			return true
+		}
+		if field := record.Field(index); field.Embedded() {
+			if embedded, ok := namedType(field.Type()); ok && hasStorageTag(embedded, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.Var, rawTag, fieldPath string) {

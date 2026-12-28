@@ -92,7 +92,11 @@ func runSemanticsTable(t *testing.T, cases []semanticsCase) {
 				}
 				var targetIdx *int
 				var prepIdx *int
+				noteCount := 0
 				for _, arch := range artifacts.Play.Archetypes {
+					if arch.Name == "Note" {
+						noteCount++
+					}
 					if arch.Name == "Note" && arch.UpdateSequential != nil {
 						idx := arch.UpdateSequential.Index
 						targetIdx = &idx
@@ -103,12 +107,13 @@ func runSemanticsTable(t *testing.T, cases []semanticsCase) {
 						break
 					}
 				}
-				if targetIdx == nil {
-					t.Fatalf("level %v: Note.UpdateSequential not found", level)
+				if targetIdx == nil || noteCount != 1 {
+					t.Fatalf("level %v: Note count = %d, UpdateSequential = %v", level, noteCount, targetIdx)
 				}
 				mem := map[int][]float64{
 					2000: make([]float64, 32),
 					4000: {999, tc.in, 0, 0, 0, 0, 0, 0},
+					4002: make([]float64, 16),
 				}
 				if prepIdx != nil {
 					res, err := simexec.Execute(artifacts.Play.Nodes, *prepIdx, simexec.Request{ROM: artifacts.ROM, Memory: mem})
@@ -149,6 +154,61 @@ func TestParentheses(t *testing.T) {
 			body: "a, b := (play.Screen.Rect)(), play.Screen.Rect()\nif a == b { n.Out = n.In + 5 }",
 			in:   2,
 			want: 7,
+		},
+	})
+}
+
+func TestTypeAliases(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "alias_archetype_mixin_and_pkg_obj",
+			rawSrc: `//go:build play
+
+package main
+
+import "github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
+
+type Mix struct {
+	K float64 ` + "`archetype:\"memory\"`" + `
+}
+type MixAlias = Mix
+
+type Box struct{ X float64 }
+type BoxAlias = Box
+
+var gBox = &BoxAlias{X: 9}
+
+type RealNote struct {
+	play.Archetype ` + "`archetype:\"name=Note\"`" + `
+	Out float64    ` + "`archetype:\"memory\"`" + `
+	In  float64    ` + "`archetype:\"memory\"`" + `
+	MixAlias
+}
+
+type NoteAlias = RealNote
+type NotePtr = *RealNote
+
+func (n NotePtr) Preprocess() {
+	n.K = gBox.X
+}
+
+func (n NotePtr) UpdateSequential() {
+	n.Out = n.K + n.In
+}
+`,
+			in:   4,
+			want: 13,
+		},
+		{
+			name:    "pointer_mixin_with_storage_tag_rejected",
+			rawSrc:  "//go:build play\n\npackage main\n\nimport \"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n\ntype TaggedMix struct {\n\tV float64 `archetype:\"imported,name=v\"`\n}\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\t*TaggedMix\n}\n\nfunc (n *Note) UpdateSequential() {}\n",
+			wantErr: "a struct with archetype storage tags must be embedded by value; use TaggedMix",
+		},
+		{
+			name:   "pointer_mixin_without_storage_tag_ok",
+			rawSrc: "//go:build play\n\npackage main\n\nimport \"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n\ntype PlainHelper struct {\n\tV float64\n}\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut float64 `archetype:\"memory\"`\n\tIn  float64 `archetype:\"memory\"`\n\t*PlainHelper\n}\n\nfunc (n *Note) UpdateSequential() {\n\tn.Out = n.In + 2\n}\n",
+			in:     3,
+			want:   5,
 		},
 	})
 }
