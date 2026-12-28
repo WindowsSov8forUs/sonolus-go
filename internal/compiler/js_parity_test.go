@@ -47,6 +47,7 @@ var jsParityCases = []struct {
 	{"ShortCircuitOr", nil, map[int]float64{6: math.NaN()}},
 	{"ShortCircuitAndCarry", map[int]float64{0: 2}, map[int]float64{4: 2, 6: 0}},
 	{"NamedReturnAssign", map[int]float64{0: 2}, map[int]float64{4: 2, 6: math.NaN()}},
+	{"NamedReturnBare", nil, map[int]float64{6: math.NaN()}},
 	{"WhileConstCond", nil, map[int]float64{6: math.NaN()}},
 	{"AddMinusZero", map[int]float64{1: math.Copysign(0, -1)}, map[int]float64{6: math.Inf(1), 7: math.Inf(-1), 8: math.Inf(-1)}},
 	{"LateZeroSpill", nil, map[int]float64{6: math.NaN()}},

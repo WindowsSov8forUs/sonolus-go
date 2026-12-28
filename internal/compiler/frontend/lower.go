@@ -4087,11 +4087,15 @@ func (l *lowerer) returnJump(frame *lowerFrame) {
 		l.jump(frame.returnBlock)
 		return
 	}
-	if !isScalarResult(frame.result.type_) {
+	result := frame.result
+	if len(frame.results) == 1 {
+		result = frame.vars[l.pkg.TypesInfo.Defs[frame.results[0]]]
+	}
+	if !isScalarResult(result.type_) {
 		l.jump(frame.returnBlock)
 		return
 	}
-	l.jumpExit(frame.returnBlock, frame.loops > 0, frame.start, collectReturnPlaces(frame.result))
+	l.jumpExit(frame.returnBlock, frame.loops > 0, frame.start, collectReturnPlaces(result))
 }
 
 // markVariable marks write targets (places) only; loads (slots) are left untouched.

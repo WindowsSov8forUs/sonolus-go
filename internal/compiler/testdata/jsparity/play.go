@@ -309,6 +309,20 @@ func (*NamedReturnAssign) UpdateSequential() {
 	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
 }
 
+type NamedReturnBare struct {
+	play.Archetype `archetype:"name=NamedReturnBare"`
+}
+
+func (*NamedReturnBare) UpdateSequential() {
+	f := func(a float64) (r float64) {
+		if a > 0 {
+			return
+		}
+		return
+	}
+	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
+}
+
 type WhileConstCond struct {
 	play.Archetype `archetype:"name=WhileConstCond"`
 }
