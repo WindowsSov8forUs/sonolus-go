@@ -1031,7 +1031,8 @@ func TestEntityRefGetRejectsInaccessibleFieldsAndEscapes(t *testing.T) {
 		"EntityRef.Get cannot access memory field Target.Memory",
 		"EntityRef.Get cannot access exported field Target.Exported",
 		"entityRef.get target github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/testdata/invalidentityref.NotArchetype is not an archetype declared in play mode",
-		"EntityRef.Get views cannot be converted or stored in interfaces",
+		"an entity view cannot be converted explicitly",
+		"cannot be stored in interface",
 		"EntityRef.Get fields cannot be addressed",
 		"EntityRef.Get views cannot be explicitly dereferenced",
 		"Reader.Invalid: archetype interface fields require shared storage",
@@ -1600,7 +1601,7 @@ func TestParseDeclarationsRejectsInvalidStaticDSL(t *testing.T) {
 		{"./testdata/invalidcurrententityref", "is not a base of current archetype"},
 		{"./testdata/invalidarchetypeid", "is abstract and has no runtime ID"},
 		{"./testdata/invalidnilinterface", "static interface variant has no alternatives"},
-		{"./testdata/invalidspreadfunction", "function values cannot be returned"},
+		{"./testdata/invalidspreadfunction", "a function with several results cannot return"},
 	}
 	for _, test := range tests {
 		t.Run(test.pattern, func(t *testing.T) {
@@ -1895,16 +1896,19 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 
 func TestUnsupportedFunctionAssignmentsAreRejected(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionassignment")
-	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 9 {
-		t.Fatalf("want 9 errors, got: %v", err)
+	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 9 || !strings.Contains(err.Error(), "a pointer cannot point to") {
+		t.Fatalf("want 9 assignment errors and 1 pointer error, got: %v", err)
 	}
 }
 
 func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
-	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 12} {
+	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 5, "invalidloopvariable": 12} {
 		_, err := parseMode(mode.ModePlay, "./testdata/"+name)
 		if err == nil || strings.Count(err.Error(), "declare that variable outside the loop") != want {
 			t.Errorf("%s: want %d errors, got: %v", name, want, err)
+		}
+		if name == "invalidloopflag" && (err == nil || !strings.Contains(err.Error(), "a function with goto cannot assign")) {
+			t.Errorf("%s: want goto error, got: %v", name, err)
 		}
 	}
 }

@@ -346,7 +346,7 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 		}
 	}
 	checkpoint := l.builder.Checkpoint(l.openLabels())
-	errs, changes, scope := len(l.errs), len(l.bindingChanges), 0
+	errs, changes, scope, state := len(l.errs), len(l.bindingChanges), 0, l.scopeState()
 	if len(l.localScopes) != 0 {
 		scope = len(l.localScopes[len(l.localScopes)-1])
 	}
@@ -372,6 +372,7 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 			return
 		}
 		l.errs = l.errs[:errs]
+		l.restoreScopeState(state)
 		if stale {
 			l.staleTarget(use)
 			return

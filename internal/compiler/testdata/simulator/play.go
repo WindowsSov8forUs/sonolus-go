@@ -1166,10 +1166,10 @@ func (note *StaticLanguageNote) Preprocess() {
 			result++
 		}
 	}
-	emptyValues := sonolus.NewVarArray[emptyComparable](3)
-	emptyValues.Append(emptyComparable{})
-	emptyValues.Append(emptyComparable{})
-	result += emptyValues.Len() + emptyValues.Count(emptyComparable{})
+	emptyValues := sonolus.NewVarArray[bool](3)
+	emptyValues.Append(true)
+	emptyValues.Append(true)
+	result += emptyValues.Len() + emptyValues.Count(true)
 	rangedValues := [3]int{1, 2, 3}
 	for index, value := range rangedValues {
 		if index == 0 {

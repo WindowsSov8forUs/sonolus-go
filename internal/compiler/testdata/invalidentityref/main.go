@@ -37,12 +37,15 @@ func (r *Reader) Preprocess() {
 	_ = r.Target.Get().Exported
 	_ = r.Other.Get().Value
 	_ = [1]*Target{r.Target.Get()}
-	_ = any(Holder{Target: r.Target.Get()})
 	views := sonolus.NewVarArray[*Target](2)
 	views.Append(r.Target.Get())
-	_ = any(r.Target.Get())
 	_ = &r.Target.Get().Imported
 	_ = *r.Target.Get()
+}
+
+func (r *Reader) Initialize() {
+	_ = any(Holder{Target: r.Target.Get()})
+	_ = any(r.Target.Get())
 }
 
 func (r *Reader) UpdateParallel() {

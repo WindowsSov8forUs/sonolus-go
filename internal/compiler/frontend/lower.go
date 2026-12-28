@@ -47,6 +47,7 @@ type lowerValue struct {
 	aggregateLoad     *aggregatePointerLoadValue
 	levelGlobal       *levelGlobalValue
 	immutablePackage  bool
+	poisoned          bool
 }
 
 type aggregateValue struct {
@@ -74,6 +75,7 @@ type finiteVariant[T any] struct {
 	alternatives []T
 	tag          lowerValue
 	history      *targetHistory
+	poisoned     bool
 }
 
 func newFiniteVariant[T any](l *lowerer, name string, node ast.Node) finiteVariant[T] {
@@ -125,6 +127,10 @@ func (l *lowerer) storeCallableCell(destination, source *staticCallable, node as
 		return
 	}
 	if destination == source {
+		return
+	}
+	if source.poisoned {
+		destination.poisoned = true
 		return
 	}
 	if source.tag.type_ == nil {
@@ -929,6 +935,11 @@ func (l *lowerer) storeInterfaceValue(destination, source lowerValue, node ast.N
 		destination = l.newInterfaceValue("interface", destination.type_, node)
 	}
 	variant := destination.interface_
+	if source.poisoned || (source.interface_ != nil && source.interface_.poisoned) {
+		variant.poisoned = true
+		destination.poisoned = true
+		return destination
+	}
 	storeNil := func() {
 		if variant.persistent {
 			l.store(variant.rawTag, scalarValue(ir.Const{}, types.Typ[types.Int]), node)
@@ -1502,6 +1513,9 @@ type lowerer struct {
 	yields                    []*rangeYield
 	callStarts                []lowerPosition
 	typeSubstitutions         []map[*types.TypeParam]types.Type
+	checkedScopes             map[string]bool
+	usedPlaceholder           bool
+	failedScopes              []string
 	dynamicDepth              int
 	checks                    RuntimeChecks
 	errs                      []error
@@ -4127,10 +4141,6 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 		}
 		if n.Op == token.AND {
-			if l.containsEntityView(v.type_) {
-				l.errorAt(n, "aggregates containing EntityRef.Get views cannot be addressed")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
-			}
 			if v.entityField {
 				l.errorAt(n, "EntityRef.Get fields cannot be addressed")
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
@@ -5979,6 +5989,9 @@ func (l *lowerer) callConcreteMethod(call *ast.CallExpr, method *types.Func, val
 
 func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *types.Func, value lowerValue, args []callArgument) lowerValue {
 	variant := value.interface_
+	if value.poisoned || (variant != nil && variant.poisoned) {
+		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+	}
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
 		l.errorAt(call, "static interface variant has no alternatives")
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
@@ -6857,6 +6870,15 @@ func (l *lowerer) copyContainerValue(name string, source lowerValue, node ast.No
 }
 
 func (l *lowerer) mergeContainerValue(destination, source lowerValue, node ast.Node) lowerValue {
+	if source.poisoned || (source.containerVariant != nil && source.containerVariant.poisoned) {
+		if destination.containerVariant == nil {
+			cell := l.newContainerCell("container.variant", destination.type_, node)
+			destination.containerVariant = cell.containerVariant
+		}
+		destination.containerVariant.poisoned = true
+		destination.poisoned = true
+		return destination
+	}
 	if !isContainerValue(source) {
 		l.errorAt(node, "container assignment requires a catalog container value")
 		return destination
@@ -6925,6 +6947,9 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 		return invoke(receiver)
 	}
 	variant := receiver.containerVariant
+	if receiver.poisoned || (variant != nil && variant.poisoned) {
+		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+	}
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
 		l.errorAt(call, "finite container variant has no alternatives")
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
@@ -9235,6 +9260,9 @@ func (l *lowerer) inlineInterfaceMethodExpression(call *ast.CallExpr, method *ty
 	if receiver.interface_ != nil {
 		return l.inlineInterfaceMethodAlternatives(call, method, receiver, remaining)
 	}
+	if receiver.poisoned {
+		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+	}
 	if receiver.type_ == nil || isInterfaceType(receiver.type_) {
 		l.errorAt(call, "interface method expression %s requires a finite concrete receiver", method.FullName())
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
@@ -10182,6 +10210,11 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	oldPkg := l.pkg
 	l.pkg = pkg
 	defer func() { l.pkg = oldPkg }()
+	l.inlineCalls = append(l.inlineCalls, inlineCallSite{function: fn.FullName(), pos: sourcePos(oldPkg, n.Pos())})
+	defer func() { l.inlineCalls = l.inlineCalls[:len(l.inlineCalls)-1] }()
+	if !l.checkFuncScope(pkg, fn, decl.Name, decl.Type, decl.Body, sourceSig) {
+		return l.placeholderValue(resultType, n)
+	}
 	l.beginInlineLocalScope()
 	frame := &lowerFrame{pkg: pkg, vars: map[types.Object]lowerValue{}, callables: map[types.Object]*staticCallable{}, results: map[types.Object]bool{}, isHelper: true, start: l.callStart()}
 	if result, ok := l.newDescriptorMultiResult(fn.Name()+".result", resultType, n); ok {
@@ -10216,9 +10249,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	l.prepareValueParameterUsage(frame, decl.Body)
 	l.frames = append(l.frames, frame)
 	l.callStack[fn] = true
-	l.inlineCalls = append(l.inlineCalls, inlineCallSite{function: fn.FullName(), pos: sourcePos(oldPkg, n.Pos())})
 	defer func() {
-		l.inlineCalls = l.inlineCalls[:len(l.inlineCalls)-1]
 		if active {
 			delete(l.callStack, recursionKey)
 		} else {
@@ -12012,8 +12043,11 @@ func (l *lowerer) integerLoop(n *ast.RangeStmt, length lowerValue, label string)
 }
 
 func blankExpr(expr ast.Expr) bool {
-	identifier, ok := expr.(*ast.Ident)
-	return expr == nil || (ok && identifier.Name == "_")
+	if expr == nil {
+		return true
+	}
+	identifier, ok := ast.Unparen(expr).(*ast.Ident)
+	return ok && identifier.Name == "_"
 }
 
 // assignRangeValues assigns the values of one pass. Like an assignment, it evaluates
@@ -12114,6 +12148,9 @@ func lowerSyntheticPackagePreprocess(packagesByTypes map[*types.Package]*package
 	l.setCurrent(entry)
 	l.initializePackageGlobals(syntheticCallbackNode{pos: pos})
 	_ = builder.Return(ir.Value{Type: ir.Type{Name: "void"}})
+	if l.usedPlaceholder && len(l.errs) == 0 {
+		l.errorAt(syntheticCallbackNode{pos: pos}, "internal compiler error: placeholder value used without a diagnostic")
+	}
 	if len(l.errs) != 0 {
 		sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 		return nil, l.errs
@@ -12146,6 +12183,10 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 		resourceIDs = resources.FieldIDs
 	}
 	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{fn: true}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypes: archetypes}
+	if !l.checkFuncScope(pkg, fn, decl.Name, decl.Type, decl.Body, sig) {
+		sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
+		return nil, false, l.errs
+	}
 	entry := l.newBlock()
 	_ = builder.SetEntry(entry)
 	l.setCurrent(entry)
@@ -12182,6 +12223,9 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 		_ = builder.Return(ir.Value{Type: resultType})
 	}
 	l.checkPassTargets()
+	if l.usedPlaceholder && len(l.errs) == 0 {
+		l.errorAt(decl, "internal compiler error: placeholder value used without a diagnostic")
+	}
 	sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 	if len(l.errs) > 0 {
 		return nil, l.usesPackageInitialization, l.errs
