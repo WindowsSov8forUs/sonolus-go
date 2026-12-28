@@ -155,8 +155,6 @@ func resourceDeclarations(pkg *packages.Package) ([]resourceDeclarationSpec, []e
 func unwrapResourceLiteral(expr ast.Expr) (*ast.CompositeLit, bool) {
 	for {
 		switch value := expr.(type) {
-		case *ast.ParenExpr:
-			expr = value.X
 		case *ast.UnaryExpr:
 			if value.Op != token.AND {
 				return nil, false

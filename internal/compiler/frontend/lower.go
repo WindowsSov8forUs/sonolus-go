@@ -1697,7 +1697,7 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 			for _, target := range node.Lhs {
 				markMutable(target)
 				// ":=" also assigns the variables that exist already.
-				if identifier, ok := ast.Unparen(target).(*ast.Ident); ok && frame.pkg.TypesInfo.Defs[identifier] == nil {
+				if identifier, ok := target.(*ast.Ident); ok && frame.pkg.TypesInfo.Defs[identifier] == nil {
 					if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
 						frame.reboundValues[object] = true
 					}
@@ -1707,7 +1707,7 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 			if node.Tok == token.ASSIGN {
 				for _, target := range []ast.Expr{node.Key, node.Value} {
 					markMutable(target)
-					if identifier, ok := ast.Unparen(target).(*ast.Ident); ok && identifier.Name != "_" {
+					if identifier, ok := target.(*ast.Ident); ok && identifier.Name != "_" {
 						if object := frame.pkg.TypesInfo.ObjectOf(identifier); object != nil {
 							frame.reboundValues[object] = true
 						}
@@ -1772,8 +1772,6 @@ func checkedAssertions(pkg *packages.Package, body *ast.BlockStmt) map[ast.Expr]
 	var implies func(condition ast.Expr, ok types.Object, want bool) bool
 	implies = func(condition ast.Expr, ok types.Object, want bool) bool {
 		switch condition := condition.(type) {
-		case *ast.ParenExpr:
-			return implies(condition.X, ok, want)
 		case *ast.Ident:
 			return want && pkg.TypesInfo.Uses[condition] == ok
 		case *ast.UnaryExpr:
@@ -1845,8 +1843,6 @@ func assignedRootIdentifier(expr ast.Expr) *ast.Ident {
 	switch value := expr.(type) {
 	case *ast.Ident:
 		return value
-	case *ast.ParenExpr:
-		return assignedRootIdentifier(value.X)
 	case *ast.SelectorExpr:
 		return assignedRootIdentifier(value.X)
 	case *ast.IndexExpr:
@@ -2197,8 +2193,6 @@ func (l *lowerer) inferCallTypeSubstitutions(signature, callSignature *types.Sig
 
 func callableInstance(pkg *packages.Package, expression ast.Expr) (types.Instance, bool) {
 	switch expression := expression.(type) {
-	case *ast.ParenExpr:
-		return callableInstance(pkg, expression.X)
 	case *ast.IndexExpr:
 		return callableInstance(pkg, expression.X)
 	case *ast.IndexListExpr:
@@ -4063,7 +4057,6 @@ func (l *lowerer) read(value lowerValue, node ast.Node) lowerValue {
 // base is expr for the operand of a selector or an index, of which only a part
 // is read.
 func (l *lowerer) base(expr ast.Expr) lowerValue {
-	expr = ast.Unparen(expr)
 	start := l.here()
 	value := l.ownHandles(l.operand(expr), expr)
 	switch expr.(type) {
@@ -4119,8 +4112,6 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		return lowerValue{type_: typed.Type, slots: []ir.Expr{value}}
 	}
 	switch n := expr.(type) {
-	case *ast.ParenExpr:
-		return l.operand(n.X)
 	case *ast.BasicLit:
 		v := l.pkg.TypesInfo.Types[n].Value
 		expr, ok := constantExpr(v)
@@ -5453,13 +5444,6 @@ func calledFunc(pkg *packages.Package, call *ast.CallExpr) *types.Func {
 }
 
 func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
-	for {
-		paren, ok := expr.(*ast.ParenExpr)
-		if !ok {
-			break
-		}
-		expr = paren.X
-	}
 	if l.pkg.TypesInfo.Types[expr].IsNil() {
 		return &staticCallable{finiteVariant: finiteVariant[*staticCallable]{tag: scalarValue(ir.Const{Value: -1}, types.Typ[types.Int])}, frozenTag: true}, true
 	}
@@ -5829,13 +5813,6 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 		return value
 	}
 	funExpr := n.Fun
-	for {
-		if paren, ok := funExpr.(*ast.ParenExpr); ok {
-			funExpr = paren.X
-			continue
-		}
-		break
-	}
 	if literal, ok := funExpr.(*ast.FuncLit); ok {
 		captures, callables := l.captureBindings(literal)
 		return l.inlineStaticCallable(n, &staticCallable{literal: literal, pkg: l.pkg, captures: captures, callables: callables, substitutions: l.captureTypeSubstitutions()}, l.userCallArguments(n, nil))
@@ -6700,7 +6677,7 @@ func (l *lowerer) embeddedArchetype(field *types.Var) (archetypeBinding, bool) {
 // archetype base, is addressed or has a field selected by its parent: the
 // two uses entityViewBase accepts.
 func (l *lowerer) markEntityBaseUse(expression ast.Expr) bool {
-	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	selector, ok := expression.(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -11087,7 +11064,7 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 // assigning the interface nor the variable changes the other.
 func (l *lowerer) bindCase(object types.Object, value lowerValue, source ast.Expr, node ast.Node) {
 	frame, name := l.frames[len(l.frames)-1], object.Name()
-	call, own := ast.Unparen(source).(*ast.CallExpr)
+	call, own := source.(*ast.CallExpr)
 	own = own && !l.pkg.TypesInfo.Types[call.Fun].IsType()
 	constant := len(value.slots) != 0 && !slices.ContainsFunc(value.slots, func(slot ir.Expr) bool { _, ok := slot.(ir.Const); return !ok })
 	if (own || constant) && !frame.mutableValues[object] {
@@ -11370,7 +11347,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				l.errorAt(n, "%s", scopeMultiFunctionAssignError())
 			}
 			for _, lhs := range n.Lhs {
-				id, ok := ast.Unparen(lhs).(*ast.Ident)
+				id, ok := lhs.(*ast.Ident)
 				if !ok || id.Name == "_" {
 					continue
 				}
@@ -11675,7 +11652,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				l.reportCurrentEntityError(lhs)
 				continue
 			}
-			if identifier, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+			if identifier, ok := lhs.(*ast.Ident); ok {
 				if obj := l.pkg.TypesInfo.ObjectOf(identifier); obj != nil {
 					if existing, exists := l.lookup(obj); exists && existing.isCurrentEntity {
 						l.reportCurrentEntityError(lhs)
@@ -12360,7 +12337,7 @@ func blankExpr(expr ast.Expr) bool {
 	if expr == nil {
 		return true
 	}
-	identifier, ok := ast.Unparen(expr).(*ast.Ident)
+	identifier, ok := expr.(*ast.Ident)
 	return ok && identifier.Name == "_"
 }
 

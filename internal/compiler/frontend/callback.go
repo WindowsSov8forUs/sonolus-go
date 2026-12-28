@@ -82,8 +82,6 @@ func findFuncDecl(pkg *packages.Package, fn *types.Func) *ast.FuncDecl {
 
 func calledObject(pkg *packages.Package, expr ast.Expr) types.Object {
 	switch expr := expr.(type) {
-	case *ast.ParenExpr:
-		return calledObject(pkg, expr.X)
 	case *ast.IndexExpr:
 		return calledObject(pkg, expr.X)
 	case *ast.IndexListExpr:

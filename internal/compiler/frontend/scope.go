@@ -452,7 +452,6 @@ func (sc *scopeChecker) typeOf(e ast.Expr) types.Type {
 	if e == nil {
 		return nil
 	}
-	e = ast.Unparen(e)
 	if tv, ok := sc.info.Types[e]; ok && tv.Type != nil {
 		return sc.l.resolveType(tv.Type)
 	}
@@ -524,7 +523,7 @@ func (sc *scopeChecker) prescan(ftype *ast.FuncType, body *ast.BlockStmt, sig *t
 			}
 		case *ast.AssignStmt:
 			for _, lhs := range x.Lhs {
-				id, ok := ast.Unparen(lhs).(*ast.Ident)
+				id, ok := lhs.(*ast.Ident)
 				if !ok || id.Name == "_" {
 					continue
 				}
@@ -541,19 +540,19 @@ func (sc *scopeChecker) prescan(ftype *ast.FuncType, body *ast.BlockStmt, sig *t
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if sc.deferCalls[x] || sc.info.Types[ast.Unparen(x.Fun)].IsType() {
+			if sc.deferCalls[x] || sc.info.Types[x.Fun].IsType() {
 				return true
 			}
-			fu := ast.Unparen(x.Fun)
+			fu := x.Fun
 			sc.directCallFun[fu] = true
 			switch ix := fu.(type) {
 			case *ast.IndexExpr:
-				if sc.info.Types[ast.Unparen(ix.Index)].IsType() {
-					sc.directCallFun[ast.Unparen(ix.X)] = true
+				if sc.info.Types[ix.Index].IsType() {
+					sc.directCallFun[ix.X] = true
 				}
 			case *ast.IndexListExpr:
-				if len(ix.Indices) > 0 && sc.info.Types[ast.Unparen(ix.Indices[0])].IsType() {
-					sc.directCallFun[ast.Unparen(ix.X)] = true
+				if len(ix.Indices) > 0 && sc.info.Types[ix.Indices[0]].IsType() {
+					sc.directCallFun[ix.X] = true
 				}
 			}
 		case *ast.RangeStmt:
@@ -562,7 +561,7 @@ func (sc *scopeChecker) prescan(ftype *ast.FuncType, body *ast.BlockStmt, sig *t
 					if lhs == nil {
 						continue
 					}
-					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && id.Name != "_" {
+					if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
 						if obj := sc.info.ObjectOf(id); obj != nil {
 							sc.reassigned[obj]++
 						}
@@ -571,7 +570,7 @@ func (sc *scopeChecker) prescan(ftype *ast.FuncType, body *ast.BlockStmt, sig *t
 			}
 			if xObj := exprVarObject(sc.info, x.X); xObj != nil {
 				if elemT, ok := sc.variadicParams[xObj]; ok && isFunctionType(elemT) && x.Value != nil {
-					if id, ok := ast.Unparen(x.Value).(*ast.Ident); ok && id.Name != "_" {
+					if id, ok := x.Value.(*ast.Ident); ok && id.Name != "_" {
 						if obj := sc.info.ObjectOf(id); obj != nil {
 							sc.variadicFuncLoopVars[obj] = true
 						}
@@ -804,7 +803,7 @@ func (sc *scopeChecker) checkInterfaceStore(node ast.Node, ifaceType, valueType 
 }
 
 func (sc *scopeChecker) isNilExpr(e ast.Expr) bool {
-	return e != nil && sc.info.Types[ast.Unparen(e)].IsNil()
+	return e != nil && sc.info.Types[e].IsNil()
 }
 
 func (sc *scopeChecker) checkExprsToTypes(exprs []ast.Expr, targets []types.Type) {
@@ -924,7 +923,7 @@ func typeMentionsTypeParam(t types.Type, tp *types.TypeParam, seen map[types.Typ
 
 func exprCatalogObject(info *types.Info, expr ast.Expr) types.Object {
 	var obj types.Object
-	switch x := ast.Unparen(expr).(type) {
+	switch x := expr.(type) {
 	case *ast.Ident:
 		obj = info.ObjectOf(x)
 	case *ast.SelectorExpr:
@@ -941,7 +940,7 @@ func exprCatalogObject(info *types.Info, expr ast.Expr) types.Object {
 }
 
 func exprVarObject(info *types.Info, expr ast.Expr) *types.Var {
-	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+	if id, ok := expr.(*ast.Ident); ok {
 		v, _ := info.ObjectOf(id).(*types.Var)
 		return v
 	}
@@ -949,11 +948,11 @@ func exprVarObject(info *types.Info, expr ast.Expr) *types.Var {
 }
 
 func isTypedNilConversion(info *types.Info, expr ast.Expr) bool {
-	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 || !info.Types[ast.Unparen(call.Fun)].IsType() {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() {
 		return false
 	}
-	arg := ast.Unparen(call.Args[0])
+	arg := call.Args[0]
 	if id, ok := arg.(*ast.Ident); ok && id.Name == "nil" && info.Types[arg].IsNil() {
 		return true
 	}
@@ -961,7 +960,7 @@ func isTypedNilConversion(info *types.Info, expr ast.Expr) bool {
 }
 
 func (sc *scopeChecker) isPersistentInterfaceLHS(expr ast.Expr) bool {
-	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || !isInterfaceType(sc.typeOf(sel)) {
 		return false
 	}
@@ -981,7 +980,7 @@ func (sc *scopeChecker) isPersistentInterfaceLHS(expr ast.Expr) bool {
 }
 
 func (sc *scopeChecker) isLevelOrPersistentRoot(expr ast.Expr) bool {
-	switch x := ast.Unparen(expr).(type) {
+	switch x := expr.(type) {
 	case *ast.Ident:
 		obj, ok := sc.info.ObjectOf(x).(*types.Var)
 		if !ok {
@@ -1007,7 +1006,7 @@ func (sc *scopeChecker) isLevelOrPersistentRoot(expr ast.Expr) bool {
 }
 
 func (sc *scopeChecker) isLevelStorageRoot(expr ast.Expr) bool {
-	switch x := ast.Unparen(expr).(type) {
+	switch x := expr.(type) {
 	case *ast.Ident:
 		obj, ok := sc.info.ObjectOf(x).(*types.Var)
 		return ok && isLevelStorageStruct(sc.l.resolveType(obj.Type()))
@@ -1031,13 +1030,12 @@ func (sc *scopeChecker) isLevelStorageRoot(expr ast.Expr) bool {
 
 // selfAssignedValue returns the object whose value expr puts into an interface, or nil for a pointer to it.
 func selfAssignedValue(info *types.Info, expr ast.Expr) ast.Expr {
-	expr = ast.Unparen(expr)
 	for {
 		call, ok := expr.(*ast.CallExpr)
 		if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() || !isInterfaceType(info.TypeOf(call)) {
 			break
 		}
-		expr = ast.Unparen(call.Args[0])
+		expr = call.Args[0]
 	}
 	if isPointerType(info.TypeOf(expr)) {
 		return nil
@@ -1047,18 +1045,16 @@ func selfAssignedValue(info *types.Info, expr ast.Expr) ast.Expr {
 		if !ok {
 			return expr
 		}
-		expr = ast.Unparen(star.X)
+		expr = star.X
 	}
 }
 
 func sameObjectPath(info *types.Info, left, right ast.Expr) bool {
-	left = ast.Unparen(left)
-	right = ast.Unparen(right)
 	if u, ok := left.(*ast.StarExpr); ok {
-		left = ast.Unparen(u.X)
+		left = u.X
 	}
 	if u, ok := right.(*ast.StarExpr); ok {
-		right = ast.Unparen(u.X)
+		right = u.X
 	}
 	switch l := left.(type) {
 	case *ast.Ident:
@@ -1077,19 +1073,15 @@ func sameObjectPath(info *types.Info, left, right ast.Expr) bool {
 	return false
 }
 
-func nonParenParent(stack []ast.Node) (parent ast.Node, child ast.Node) {
+func parentNode(stack []ast.Node) (parent ast.Node, child ast.Node) {
 	if len(stack) == 0 {
 		return nil, nil
 	}
 	child = stack[len(stack)-1]
-	for i := len(stack) - 2; i >= 0; i-- {
-		if _, ok := stack[i].(*ast.ParenExpr); ok {
-			child = stack[i]
-			continue
-		}
-		return stack[i], child
+	if len(stack) < 2 {
+		return nil, child
 	}
-	return nil, child
+	return stack[len(stack)-2], child
 }
 
 func tupleResultsString(pkg *types.Package, l *lowerer, tuple *types.Tuple) string {
@@ -1134,7 +1126,7 @@ func (sc *scopeChecker) isInterfaceMethodSelection(q *types.Selection) bool {
 }
 
 func (sc *scopeChecker) isEntityBaseSelector(expr ast.Expr) bool {
-	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -1157,9 +1149,6 @@ func (sc *scopeChecker) checkLevelStorageExpr(e ast.Expr, stack []ast.Node) {
 	if !isLevelStorageStruct(t) {
 		return
 	}
-	if _, isParen := e.(*ast.ParenExpr); isParen {
-		return
-	}
 	if sel, isSel := e.(*ast.SelectorExpr); isSel && sc.info.Selections[sel] == nil {
 		// Qualified package singleton pkg.Mem: treat as single expression, skip inner Ident check.
 	} else if id, isId := e.(*ast.Ident); isId && len(stack) >= 2 {
@@ -1167,7 +1156,7 @@ func (sc *scopeChecker) checkLevelStorageExpr(e ast.Expr, stack []ast.Node) {
 			return
 		}
 	}
-	parent, child := nonParenParent(stack)
+	parent, child := parentNode(stack)
 	switch p := parent.(type) {
 	case *ast.SelectorExpr:
 		if p.X == child {
@@ -1360,7 +1349,7 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 				}
 				lt := sc.typeOf(lhs)
 				targets[i] = lt
-				id, isId := ast.Unparen(lhs).(*ast.Ident)
+				id, isId := lhs.(*ast.Ident)
 				isReassign := x.Tok == token.ASSIGN || (x.Tok == token.DEFINE && isId && sc.info.Defs[id] == nil)
 				if isReassign {
 					if isId && sc.variadicFuncLoopVars[sc.info.ObjectOf(id)] {
@@ -1378,7 +1367,7 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 				}
 				if x.Tok == token.ASSIGN && len(x.Rhs) == len(x.Lhs) {
 					rhs := x.Rhs[i]
-					if sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok && isInterfaceType(lt) {
+					if sel, ok := lhs.(*ast.SelectorExpr); ok && isInterfaceType(lt) {
 						if value := selfAssignedValue(sc.info, rhs); value != nil && sameObjectPath(sc.info, sel.X, value) {
 							sc.l.errorAt(x, "a struct cannot be assigned to its own interface field %s; wrap it in a different type", sel.Sel.Name)
 						}
@@ -1413,7 +1402,7 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 			case *types.Struct:
 				for i, elt := range x.Elts {
 					if kv, ok := elt.(*ast.KeyValueExpr); ok {
-						if id, ok := ast.Unparen(kv.Key).(*ast.Ident); ok {
+						if id, ok := kv.Key.(*ast.Ident); ok {
 							for f := 0; f < u.NumFields(); f++ {
 								if u.Field(f).Name() == id.Name {
 									sc.checkInterfaceStore(kv.Value, sc.l.resolveType(u.Field(f).Type()), sc.typeOf(kv.Value), sc.isNilExpr(kv.Value))
@@ -1437,7 +1426,7 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 			}
 
 		case *ast.CallExpr:
-			if sc.info.Types[ast.Unparen(x.Fun)].IsType() {
+			if sc.info.Types[x.Fun].IsType() {
 				if len(x.Args) != 1 {
 					break
 				}
@@ -1529,7 +1518,7 @@ func (sc *scopeChecker) checkDirectOnlySymbol(expr ast.Expr, stack []ast.Node) {
 	if sym, ok := catalog.LookupObject(obj); ok {
 		switch {
 		case sym.Kind == catalog.KindVariable:
-			parent, child := nonParenParent(stack)
+			parent, child := parentNode(stack)
 			if sel, ok := parent.(*ast.SelectorExpr); ok && sel.X == child {
 				return
 			}
@@ -1554,7 +1543,7 @@ func (sc *scopeChecker) checkDirectOnlySymbol(expr ast.Expr, stack []ast.Node) {
 		}
 	}
 	if v, ok := obj.(*types.Var); ok && isFacadeAPIType(sc.l.resolveType(v.Type())) {
-		parent, child := nonParenParent(stack)
+		parent, child := parentNode(stack)
 		if sel, ok := parent.(*ast.SelectorExpr); ok && sel.X == child {
 			return
 		}
@@ -1818,7 +1807,7 @@ func isUserNamedObjectType(t types.Type) bool {
 }
 
 func isBuiltinNewCall(info *types.Info, call *ast.CallExpr) bool {
-	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	id, ok := call.Fun.(*ast.Ident)
 	if !ok {
 		return false
 	}
@@ -1855,7 +1844,7 @@ func (l *lowerer) hasInvalidPkgPtrAlloc(owner *packages.Package, variable *types
 					invalid = true
 					return false
 				}
-				arg := ast.Unparen(x.Args[0])
+				arg := x.Args[0]
 				if !info.Types[arg].IsType() || !isUserNamedObjectType(info.TypeOf(arg)) {
 					invalid = true
 					return false
@@ -1864,7 +1853,7 @@ func (l *lowerer) hasInvalidPkgPtrAlloc(owner *packages.Package, variable *types
 			}
 		case *ast.UnaryExpr:
 			if x.Op == token.AND {
-				comp, ok := ast.Unparen(x.X).(*ast.CompositeLit)
+				comp, ok := x.X.(*ast.CompositeLit)
 				if !ok || !isUserNamedObjectType(info.TypeOf(comp)) {
 					invalid = true
 					return false
@@ -1918,7 +1907,7 @@ func (l *lowerer) hasNonConstPkgInitAST(owner *packages.Package, variable *types
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			fun := ast.Unparen(x.Fun)
+			fun := x.Fun
 			if tv, has := info.Types[fun]; has && (tv.IsType() || tv.IsBuiltin()) {
 				return true
 			}
@@ -1928,8 +1917,8 @@ func (l *lowerer) hasNonConstPkgInitAST(owner *packages.Package, variable *types
 			if x.Op == token.EQL || x.Op == token.NEQ {
 				xt := info.TypeOf(x.X)
 				yt := info.TypeOf(x.Y)
-				xNil := info.Types[ast.Unparen(x.X)].IsNil()
-				yNil := info.Types[ast.Unparen(x.Y)].IsNil()
+				xNil := info.Types[x.X].IsNil()
+				yNil := info.Types[x.Y].IsNil()
 				if (isInterfaceType(xt) && !isInterfaceType(yt) && !yNil) || (isInterfaceType(yt) && !isInterfaceType(xt) && !xNil) {
 					bad = true
 					return false
