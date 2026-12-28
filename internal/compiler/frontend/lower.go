@@ -1243,6 +1243,38 @@ func (l *lowerer) initializePackageGlobals(node ast.Node) {
 
 type entityReferenceValue struct {
 	binding archetypeBinding
+	origin  *viewOrigin // nil for a view read from memory
+}
+
+// viewOrigin records whether an entity view can be nil.
+type viewOrigin struct {
+	none bool // it is nil or comes from memory
+	from []*viewOrigin
+}
+
+func (o *viewOrigin) add(view lowerValue) {
+	if view.entity == nil || view.entity.origin == nil {
+		o.none = true
+	} else if !slices.Contains(o.from, view.entity.origin) {
+		o.from = append(o.from, view.entity.origin)
+	}
+}
+
+func (o *viewOrigin) canBeNil(seen map[*viewOrigin]bool) bool {
+	if o == nil || o.none {
+		return true
+	}
+	if seen[o] {
+		return false
+	}
+	seen[o] = true
+	return slices.ContainsFunc(o.from, func(from *viewOrigin) bool { return from.canBeNil(seen) })
+}
+
+// viewGuard is the block that tests a view before its fields are used.
+type viewGuard struct {
+	block  *ir.Block
+	origin *viewOrigin
 }
 
 type variadicValue struct {
@@ -1537,6 +1569,7 @@ type lowerer struct {
 	passTargets               []passTarget
 	targetAdds                []targetAdd
 	bindingChanges            []bindingChange
+	viewGuards                []viewGuard
 	ownedLocals               map[int]int
 	keptLocals                map[int]bool
 	indexCells                map[int]bool
@@ -2637,7 +2670,9 @@ func (l *lowerer) zeroOf(t types.Type, node ast.Node) lowerValue {
 func (l *lowerer) newDescriptorCell(name string, t types.Type, node ast.Node) lowerValue {
 	t = l.resolveType(t)
 	if binding, exists := l.entityBinding(t); exists {
-		return l.newEntityViewLocal(name, t, binding, node)
+		view := l.newEntityViewLocal(name, t, binding, node)
+		view.entity.origin.none = true
+		return view
 	}
 	if l.containsAggregateDescriptor(t) {
 		return l.newAggregateCell(name, t, node)
@@ -3295,8 +3330,9 @@ func (l *lowerer) allocEntityView(name string, value lowerValue, node ast.Node) 
 	local := l.builder.NewLocal(name, typ)
 	result := lowerValue{
 		type_: value.type_, slots: local.Slots, places: ir.Places(local),
-		entity: &entityReferenceValue{binding: value.entity.binding},
+		entity: &entityReferenceValue{binding: value.entity.binding, origin: &viewOrigin{}},
 	}
+	result.entity.origin.add(value)
 	if err := l.builder.Store(result.places, ir.Value{Type: typ, Slots: value.slots}, sourcePos(l.pkg, node.Pos())); err != nil {
 		l.errorAt(node, "%v", err)
 	}
@@ -3308,7 +3344,7 @@ func (l *lowerer) newEntityViewLocal(name string, t types.Type, binding archetyp
 	local := l.builder.NewLocal(name, typ)
 	result := lowerValue{
 		type_: t, slots: local.Slots, places: ir.Places(local),
-		entity: &entityReferenceValue{binding: binding},
+		entity: &entityReferenceValue{binding: binding, origin: &viewOrigin{}},
 	}
 	if err := l.builder.Store(result.places, ir.Value{Type: typ, Slots: []ir.Expr{ir.Const{Value: -1}}}, sourcePos(l.pkg, node.Pos())); err != nil {
 		l.errorAt(node, "%v", err)
@@ -3339,6 +3375,9 @@ func (l *lowerer) storeEntityView(dst, src lowerValue, node ast.Node) {
 	if dst.entity == nil || len(dst.places) != 1 {
 		l.errorAt(node, "EntityRef.Get view assignment requires one local entity index")
 		return
+	}
+	if dst.entity.origin != nil {
+		dst.entity.origin.add(src)
 	}
 	if src.nilPointer {
 		if err := l.builder.Store(dst.places, ir.Value{Type: entityViewType(dst.type_), Slots: []ir.Expr{ir.Const{Value: -1}}}, sourcePos(l.pkg, node.Pos())); err != nil {
@@ -6996,7 +7035,30 @@ func (l *lowerer) entityViewBase(n *ast.SelectorExpr, view lowerValue, base arch
 		l.errorAt(n, "archetype %s does not inherit %s", view.entity.binding.declaration.Name, base.declaration.Name)
 		return zeroValue(l.typeOf(n))
 	}
-	return lowerValue{type_: l.typeOf(n), slots: view.slots, entity: &entityReferenceValue{binding: base}}
+	return lowerValue{type_: l.typeOf(n), slots: view.slots, entity: &entityReferenceValue{binding: base, origin: view.entity.origin}}
+}
+
+// guardView terminates the callback when a field of a nil entity view is used.
+func (l *lowerer) guardView(node ast.Node, view lowerValue) {
+	const message = "nil pointer dereference"
+	if index, constant := view.slots[0].(ir.Const); constant {
+		if index.Value == -1 {
+			l.terminateRuntime(node, message)
+		}
+		return
+	}
+	block := l.current()
+	l.guardWith(node, l.pure(resource.RuntimeFunctionNotEqual, node, view.slots[0], ir.Const{Value: -1}), message, true)
+	l.viewGuards = append(l.viewGuards, viewGuard{block: block, origin: view.entity.origin})
+}
+
+// dropViewGuards removes the tests of views that turned out to be never nil.
+func (l *lowerer) dropViewGuards() {
+	for _, guard := range l.viewGuards {
+		if branch, ok := guard.block.Terminator.(ir.Branch); ok && !guard.origin.canBeNil(map[*viewOrigin]bool{}) {
+			guard.block.Terminator = ir.Jump{Target: branch.True}
+		}
+	}
 }
 
 func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, reference lowerValue) lowerValue {
@@ -7015,6 +7077,7 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 		l.errorAt(node, "EntityRef.Get field %s is not part of archetype %s", object.Name(), reference.entity.binding.declaration.Name)
 		return zeroValue(object.Type())
 	}
+	l.guardView(node, reference)
 	storage := ""
 	read, write := false, false
 	switch declaration.Storage {
@@ -8000,7 +8063,7 @@ func (l *lowerer) sortLinkedEntitiesCall(n *ast.CallExpr, doubly bool) lowerValu
 	refType := head.type_
 	ref := func(expression ir.Expr) lowerValue { return lowerValue{type_: refType, slots: []ir.Expr{expression}} }
 	view := func(reference lowerValue) lowerValue {
-		return lowerValue{type_: types.NewPointer(element), slots: []ir.Expr{reference.slots[0]}, entity: &entityReferenceValue{binding: binding}}
+		return lowerValue{type_: types.NewPointer(element), slots: []ir.Expr{reference.slots[0]}, entity: &entityReferenceValue{binding: binding, origin: &viewOrigin{}}}
 	}
 	nextOf := func(reference lowerValue) lowerValue {
 		value := l.inlineStaticCallable(n, next, []callArgument{{value: view(reference)}})
@@ -8664,7 +8727,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		}
 		return lowerValue{
 			type_: l.typeOf(n), slots: []ir.Expr{args[0].slots[0]},
-			entity: &entityReferenceValue{binding: binding},
+			entity: &entityReferenceValue{binding: binding, origin: &viewOrigin{}},
 		}
 	}
 	if operation == "archetype.spawn" {
@@ -12627,6 +12690,7 @@ func lowerSyntheticPackagePreprocess(packagesByTypes map[*types.Package]*package
 		sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 		return nil, l.errs
 	}
+	l.dropViewGuards()
 	result, err := builder.Finish()
 	if err != nil {
 		return nil, []error{fmt.Errorf("callback %s: %w", name, err)}
@@ -12711,6 +12775,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	if len(l.errs) > 0 {
 		return nil, l.usesPackageInitialization, l.errs
 	}
+	l.dropViewGuards()
 	result, err := builder.Finish()
 	if err != nil {
 		return nil, l.usesPackageInitialization, []error{fmt.Errorf("callback %s: %w", fn.FullName(), err)}

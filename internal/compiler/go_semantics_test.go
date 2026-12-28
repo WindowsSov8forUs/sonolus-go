@@ -499,3 +499,21 @@ func TestViewZeroAndTypedNil(t *testing.T) {
 		},
 	})
 }
+
+func TestNilEntityViewGuards(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:   "nil_view_field_read_terminates_under_checks_none",
+			rawSrc: "//go:build play\n\npackage main\n\nimport \"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\tvar v *Note\n\tn.Out = n.In + 10\n\tn.Out = v.Shared + 99\n}\n",
+			checks: RuntimeChecksNone,
+			in:     5,
+			want:   15,
+		},
+		{
+			name:   "loop_late_nil_rebind_keeps_guard_and_terminates",
+			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\tn.Out = 0\n\tv := sonolus.EntityRef[Note]{Index: 0}.Get()\n\tv.Shared = 7\n\tfor i := 0; i < 3; i++ {\n\t\tn.Out += v.Shared\n\t\tif i == 1 {\n\t\t\tv = nil\n\t\t}\n\t}\n\tn.Out = 999\n}\n",
+			checks: RuntimeChecksNone,
+			want:   14,
+		},
+	})
+}
