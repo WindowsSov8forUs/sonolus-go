@@ -351,32 +351,32 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 常量、局部变量、短声明、普通/复合/多重赋值、自增自减。
 - 标量、已登记 struct 和定长数组复合值，字段访问和数组索引。
 - 算术、比较、逻辑短路、显式数值转换，以及 `go/types` 可证明的 bool/int/float constant builtin 结果（例如 `len("static")`）；这不会开放 runtime string。
-- `if/else`、三段式与条件 `for`、expression/type `switch`、`fallthrough`、`goto`、带标签或无标签的 `break`/`continue`、`return`。`goto` 直接 lower 为函数内 CFG 跳转；跨作用域、跳过变量声明等非法目标继续由 Go 类型检查器拒绝。
+- 支持 `if/else`、三段式与条件 `for`、expression/type `switch`、`fallthrough`、`goto`、带标签或无标签的 `break` / `continue` 和 `return`。使用 `goto` 的函数及其内嵌闭包（包括仅内嵌闭包内含 `goto` 的外层函数）不能做类型断言、type switch，也不能重新赋值指针、接口、容器、函数或含这些值的 struct 和数组。实体视图可以重新赋值。跳转仍须满足 Go 对作用域和变量声明的要求。
 - 单次注册的 `defer`，包括 runtime 分支中的 defer、参数立即求值、闭包引用捕获、命名返回值修改与 LIFO 执行。循环中的 defer 或与 `goto` 共存的 defer 可能重复注册，需要 Sonolus 不具备的 runtime defer stack，因此稳定拒绝。
 - `range` 整数、定长数组、定长数组指针、静态 variadic 参数和 catalog 容器。与 Go 一致，数组值在进入 value iteration 前复制快照；数组指针表达式只求值一次并从原 backing 实时读取；用 `=` 接收时先算好左边各个位置，再开始写入。只迭代 index 时允许 nil 数组指针，因为不会发生解引用。`len`/`cap` 同样接受定长数组指针并直接返回静态长度。
 - 不在关卡内存、实体等存储里的数组，即局部变量、literal、函数返回值、package 常量表、variadic 参数和指向局部数组的指针，`range` 时与 sonolus.js 一样按元素逐个展开循环体：下标和常量元素在每一份里都是编译期常量，每个元素也有自己的循环变量。展开没有长度上限，编译产物随元素个数变大；`-O 0` 不复用各份循环体的临时存储，元素较多时可能超出临时内存上限而编译失败，`-O 1` 和 `-O 2` 会复用；数组较长又不需要这些常量时，写成 `for i := range len(values)` 再按下标读取，就仍是一个运行时循环。存储里的数组、容器和整数的 `range` 一直是运行时循环。
 - Go 1.25 range-over-func 的 0/1/2 value yield、`break`、`continue`、`goto` 和外层 `return`；离开循环时与 Go 一致，先执行迭代函数余下的代码和 `defer`，再返回或跳转；迭代函数可以来自其他 package，也可以嵌套遍历同一个迭代函数；接收的变量可以比 yield 的值少。
 - `play.Touches.Values()` 与 `play.Touches.Items()` 提供当前 frame touch 集合的 value/index-value iterator；进入 iterator 时冻结 touch count，每个 Touch 从原 RuntimeTouch backing 读取。低层 `Count/Get` 保留为显式索引访问。
 - 时间 facade 与 Py 的模式语义一致：Play、Watch、Tutorial 都提供 `Now`、`Delta`、`Scaled`、`Previous` 与 `OffsetAdjusted`；Tutorial 的 `Scaled`、`OffsetAdjusted` 等于 `Now`，`Previous` 为 `Now-Delta`。Preview 只提供谱面 timing 转换，不伪造 runtime frame 时间。
-- 跨用户包 helper、具体方法（也可以经外层结构体调用嵌入的结构体、指针或接口的方法）、泛型实例、立即调用闭包、命名/多返回值和裸 return。泛型实例在 inline frame 内使用具体 type substitution，因此 scalar、`[N]T`、`struct{...T}`、generic named type、`*T`、`Zero[T]` 与 `SlotsOf[T]` 都按实例化后的多槽 layout lowering。
-- 返回闭包、bound method value、具体类型与静态 interface 的 method expression（`T.M`、`(*T).M`、`I.M`）、package 级不可变 callable、局部 callable/参数的普通重赋值与有限 runtime target dispatch，以及由编译期常量状态证明终止的最多 256 层递归。局部 callable 即使在 runtime 分支内声明也保持静态目标。函数变量、参数和返回值可以是 `nil`，也可以和 `nil` 比较；nil callable 调用在所有 runtime-check 等级终止 callback，`notify` 额外发出诊断。method expression 的显式 receiver 严格求值一次，interface receiver 继续通过 finite concrete-type variant 去虚拟化，不生成 runtime interface 对象。
+- 支持跨用户包 helper、具体方法、经外层 struct 调用嵌入的方法、泛型实例、立即调用闭包、命名返回值、多返回值和裸 `return`。泛型按每次调用实际代入的类型检查，`[N]T`、`struct{ V T }`、`*T` 和泛型命名类型都使用实例化后的布局。容器和实体视图作返回值时省略结果名。
+- 支持返回闭包、具体类型的 method value、通过 `T.M(x)`、`(*T).M(p)`、`I.M(i)` 等 method expression 调用方法、包级不可变函数值及有限的运行时目标选择。方法表达式可以先存进变量再调用，例如 `f := I.Next` 后调用 `f(i)`，或 `f := T.Next` 后调用 `f(x)`。显式接收者只求值一次。返回指针、接口、容器、实体视图、函数或含这些值的 struct 和数组的函数，只能直接调用、作为实参传递，或在声明时存入此后不再赋值的变量。函数变量、参数和返回值可以为 `nil`，也可以和 `nil` 比较。在所有检查等级下，调用 `nil` 函数都会终止 callback，`notify` 额外给出诊断。递归最多 255 层，每个 callback 最多展开 65,536 次函数和闭包调用。
 - 一维固定 `[N]func(...) ...` 数组的 literal、零值、值复制、动态索引、元素重赋值、value range、helper 参数与返回。每个元素保存有限 target tag；数组赋值和 value range 复制当时目标，后续修改不会反向影响快照。具有静态 initializer 的 package 数组可作为不可变函数表使用，对应 pydori 的 `PHASES` 等 module-level callable tuple；callback 内不得修改其元素或整体值。
 - 普通 package scalar、record 与定长数组同样要求 pure static initializer，并在 callback 中保持不可变。常量索引直接选择对应 slot。动态索引带边界检查，按元素值选择 lowering：等差的单槽常量表降为 `first + index·step`；其余全部为常量且每个值都能被 binary32 精确表示的数组（含多槽元素与不可寻址的数组字面量）与 sonolus.py 一样放入 `EngineRom`，每个访问点只生成一次 ROM 读取；不能被 binary32 精确表示的表保持精确值，生成只物化所选元素的有限 switch。三者都不为每次访问复制完整 package array backing。
 - 具有 pure static initializer 的 package scalar、runtime record 与定长数组可在 callback 中读取；数组额外支持动态索引和 value range。值会在使用点按 runtime layout 重建且始终不可变，callback 不能修改 package 值整体、字段或数组元素。该能力对应 Py module-level 常量与常量表，但不把 package variable 变成 Sonolus runtime storage。
-- 静态 pointer alias、`new(T)` 非逃逸局部、nil pointer 零值/转换/比较、有限 runtime pointer target 重绑与 target-set 合并、pointer helper 参数/返回、runtime-selected 数组 pointer 的动态索引、解引用读写、pointer 比较、嵌套动态数组 place，以及 comparable struct 和数组的比较，其中的 pointer 字段看是否指向同一处。callback-local 普通 struct 可保存 pointer alias 字段；零值、字段重绑、pointer receiver、整 struct 赋值、嵌套 struct、值参数与 helper 返回都保持 Go 的别名和按值快照语义。Archetype callback receiver 可作为 pointer 参数传入 package helper，helper 对其字段或 pointee 的写入继续作用于当前实体；只有 helper 重绑定参数自身或取得参数变量地址时，才为该参数建立独立 pointer 快照。包含 pointer/container descriptor 的局部定长数组支持零值/literal、整值复制、常量和动态索引、元素/字段重绑、value range、helper 参数与返回。`new(descriptorStruct)` 与 `&localStruct` 具有独立 aggregate 身份；其 pointer 可保存到局部变量或 struct 字段、动态重绑、比较、传参和返回，解引用写入继续作用于被选中的原对象。nil 解引用在所有 runtime-check 等级终止 callback，`notify` 额外发出诊断。
+- 支持 callback 内的非逃逸 `new(T)`、指针别名、判空、比较、传参、返回、有限目标之间改指，以及通过指针读写 struct 字段和数组元素。可以指向普通值、struct 和定长数组，含指针或接口字段的 struct 和数组也可以，含实体视图的除外。局部 struct 和数组按值复制，指针字段保留原指向，比较时检查是否指向同一处。把当前实体直接传给 helper 后，helper 对其字段的写入作用于当前实体。解引用 `nil` 指针在所有检查等级下都终止 callback，`notify` 额外给出诊断。
 - Concrete `EntityRef.Get()` view 可保存在 callback-local nullable Archetype pointer：无初始化或显式 `nil` 的局部变量以 entity index `-1` 初始化，可在 runtime 分支中接收同一 Archetype 的 view、重新赋值为 `nil`，并在合流后比较、访问字段或传给 helper。该局部始终保持一个静态 Archetype target，不会退化为普通 pointer、Runtime heap object 或开放类型 entity handle。
 - 在 `EntityRef.Get()` view 上选取内嵌的 Archetype 基类（`view.Base`）是保持实体绑定的向上转型：结果仍指向同一个实体，类型为基类，对应 sonolus.py 中把其他实体的实例当作基类传入函数。它只能被取地址（`&view.Base`，得到可传给 `*Base` helper 的 view）或继续选取字段（`view.Base.Field`）；字段访问照常按存储检查（`shared` 只在可写回调中可写，`memory` 不可访问）。复制（`b := view.Base`）或按值传参没有 view 表示，会在编译期拒绝。当前 Archetype 也内嵌该基类时同样按另一个实体处理。
-- Go 多返回会逐项保留 callback-local descriptor，而不是按 pointee runtime layout 展平。多个 aggregate pointer 可经动态重绑、命名裸返回、helper 转发或立即调用闭包返回；调用端多重赋值继续保持每个对象的独立身份、nil 状态与写回路径。
+- 普通函数的多个返回值可以包含普通值、单独的指针和单独的实体视图，例如 `(*Note, bool)`。指针和视图分别保留所指对象及 `nil` 状态。接口、容器、函数以及含引用的 struct 和数组只能单独返回。经接口调用的方法返回多个值时，每一项都必须是普通值。
 - 静态 interface concrete type 传播、有限 concrete-type variant、helper 参数/返回、method devirtualization、type switch/type assertion，以及泛型实例中的同类静态分派。Interface 方法返回另一个 interface 时，callback-local result cell 合并各 concrete descriptor 与 bare `nil`；entity-view payload 继续保留 Archetype binding 和 entity index，因此可在调用端继续进行下一层 dispatch。对可能为 `nil` 的 interface 结果 dispatch 与 nil pointer 解引用一致地在所有 runtime-check 等级终止 callback；静态恒为 `nil` 的 interface 结果 dispatch 仍在编译期拒绝。
 - Static interface 可保存到 callback-local 普通 struct/定长数组字段，也可携带 `EntityRef.Get()` entity-view payload；aggregate 或 interface 复制会快照 concrete-type tag 与 payload descriptor。Pointer 与 entity-view concrete payload 都保留原对象身份，因此接口字段重绑不会改变既有副本，而接口方法对所选对象的修改继续通过原别名可见。两个 interface 值可以用 `==`、`!=` 比较，具体类型相同且内容相等才算相等；interface 与具体类型的值直接比较仍在编译期拒绝。
-- package-scope `new(T)` 或固定地址复合初始化在 `T` 为编译期有限、固定对象图时分配到当前模式的 semantic memory。同一指针可跨 callback 保持对象身份并通过 pointer receiver/helper 读写。Runtime block 的物理零值直接表示全零对象图；存在非零 scalar 或非 nil pointer/interface 初值时，Compiler 按稳定 storage/offset/name 顺序生成带内部完成 flag 的初始化 CFG，由首个实际执行的 preprocess 恰好提交一次，后续实体 preprocess 不会重置已经修改的对象。具有其他 callback 但未声明 preprocess 的具体 Archetype 会取得 order 0 的合成 preprocess；Tutorial 的 Navigate/Update 也采用同样规则。package object 写权限仍服从实际 block：Play 为 preprocess/updateSequential/touch，Watch 为 preprocess/updateSequential，Preview 仅 preprocess，Tutorial 为 preprocess/navigate/update。Watch `UpdateSpawn` 没有可保证的全局写入初始化阶段，因此只能读取全零初始 package object；引用需要 Runtime 初始化的对象会稳定拒绝。动态堆分配、动态长度数组、container backing 和循环对象图仍拒绝。
-- callable helper 的有限 runtime 返回目标、variadic callable 参数包的转发/索引/range、保持静态目标身份与泛型实例环境的 named function type 转换（包括 `iter.Seq[T](func...)`）、`min`、`max`、`Zero[T]`、`SlotsOf[T]`。泛型函数值和离开创建 frame 的闭包会携带其具体 type substitution；`Zero[*T]()` 返回准确的 nil pointer，compile-time-only function/interface/container/resource 类型不接受 `Zero`。
-- `VarArray` 支持 checked/unchecked 读写与追加、查询、删除、交换、重排、正反向 values/items iterator、稳定排序、原子 `Extend`、稳定 min/max；`ArrayMap` 与 `ArraySet` 支持容量查询，map 还提供 key/value/item iterator。容器变量、参数、helper 返回值与 callback-local 普通 struct 字段可在有限 runtime 分支中选择不同 backing/capacity；descriptor 按值快照，mutation 继续作用于被选中的原 backing。包含 container 字段的局部 struct 支持 pointer receiver、整值复制、嵌套 struct、值参数与 helper 返回；对还没有赋值的容器调用方法，在所有 runtime-check 等级终止 callback，`notify` 额外发出诊断。零槽可比较 element/key 也合法，容器只保留 size 与必要的非零槽 backing。
+- package-scope `new(T)` 和 `&T{…}` 要求 `T` 是用户定义的命名类型，且对象图在编译期有限、固定。命名数值类型可用 `new(T)`，命名数组和 struct（包括泛型 struct 的实例）还可用 `&T{…}`。对象分配在当前模式的 semantic memory 中。同一指针可跨 callback 保持对象身份并通过 pointer receiver/helper 读写。Runtime block 的物理零值直接表示全零对象图；存在非零 scalar 或非 nil pointer/interface 初值时，Compiler 按稳定 storage/offset/name 顺序生成带内部完成 flag 的初始化 CFG，由首个实际执行的 preprocess 恰好提交一次，后续实体 preprocess 不会重置已经修改的对象。具有其他 callback 但未声明 preprocess 的具体 Archetype 会取得 order 0 的合成 preprocess；Tutorial 的 Navigate/Update 也采用同样规则。package object 写权限仍服从实际 block：Play 为 preprocess/updateSequential/touch，Watch 为 preprocess/updateSequential，Preview 仅 preprocess，Tutorial 为 preprocess/navigate/update。Watch `UpdateSpawn` 没有可保证的全局写入初始化阶段，因此只能读取全零初始 package object；引用需要 Runtime 初始化的对象会稳定拒绝。动态堆分配、动态长度数组、container backing 和循环对象图仍拒绝。
+- 支持泛型函数值、闭包和命名函数类型转换，例如将签名匹配的函数转换成 `iter.Seq[T]`。泛型函数值和闭包保留创建时的类型实参。支持 `min`、`max`、`sonolus.Zero[T]()` 和 `sonolus.SlotsOf[T]()`。`Zero` 和 `SlotsOf` 直接写在调用处。`sonolus.Zero[*T]()` 返回 `nil`。不能用 `Zero` 清空容器或创建函数、资源句柄。
+- `VarArray` 支持 checked / unchecked 读写与追加、查询、删除、交换、重排、正反向遍历、稳定排序、原子 `Extend` 和稳定 min/max。`ArrayMap` 与 `ArraySet` 支持容量查询，`ArrayMap` 还提供 key、value 和 item 迭代器。元素、键和值都必须占用至少一个 slot。容器变量在声明时初始化，之后可以在有限个 backing 和 capacity 之间切换。复制容器会保留当时选中的 backing，通过副本修改元素也会影响原容器。容器可以作为参数、单个未命名返回值或 callback 局部 struct 的字段。对还没有赋值的容器调用方法，在所有 runtime-check 等级终止 callback，`notify` 额外发出诊断。
 - `SortLinkedEntities` 与 `SortDoublyLinkedEntities` 使用稳定 bottom-up merge sort，仅重排链接。链表输入必须无环。
 
 `VarArray.SortFunc` 按静态 capacity 选择算法：不超过 16 时使用插入排序，更大时使用原地稳定归并。归并通过二分切分和区间旋转完成，最坏比较次数为 O(n log n)、元素移动为 O(n log² n)，辅助索引栈为 O(log capacity)，不分配完整元素副本数组。比较器应给出严格弱序；等价元素保留原顺序，比较调用次数与调用顺序不作为 API 契约。
 
-静态 variadic 参数只允许 `len/cap`、索引、`range` 和向另一个 variadic helper 静态转发。元素可以读写，指针和接口元素可以改指别处；`f(values...)` 与 Go 一样和调用方共用这些元素。
+静态可变参数支持 `len`、`cap`、索引、`range` 和向另一个可变参数 helper 转发。`f(values...)` 与调用方共用元素，指针和接口元素可以改指。数值、普通 struct、定长数组、函数、指针、接口和 `EntityRef[T]` 支持变量下标。实体视图及含视图的元素只能用常量下标或 `range`。容器、含容器的元素和函数数组只能用常量下标。遍历函数时，如需换函数，先把循环变量复制给另一个局部变量。
 
 明确拒绝：
 
@@ -389,6 +389,32 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 通过指针、接口、闭包、方法值、迭代器或可变参数使用前面某一轮的循环体内变量，而编译器不能确定它还没有被后面一轮覆盖。循环体内的变量和 `for` 语句声明的变量各轮共用一份存储（按元素展开的数组 `range` 除外），例如只在满足条件时保存 `&current`、循环结束后再用，或者一轮末尾保存、下一轮开头再用，都会报编译错误。循环体里调用的函数，它的参数也算循环体内的变量：`f = wrap(g)` 返回的闭包用到参数时，留到下一轮再用同样会报错，可以先在循环外写 `wrapped := wrap(g)`，循环里再写 `f = wrapped`。需要跨轮保留时，复制变量的值，或者把变量声明在循环外。能确定不会覆盖时可以这样写：每一轮都重新保存；保存后马上 `break`；循环条件检查局部变量里的标志或 `best == nil`。
 - 关卡内存等持久存储里含有指向自身类型指针的结构体（例如 `type Item struct { Next *Item }`）。局部变量可以用这种结构体。
 - callback-local pointer/container/interface descriptor 不能进入 package static、Archetype、replay 或其他未声明的跨 callback storage。LevelMemory/LevelData 的 pointer/interface 字段与 Archetype 的直接 `shared` interface 字段是持久例外：compiler 将 package object pointer lowering 为同一 semantic storage 内的稳定 handle，将 entity-view payload lowering 为 entity index，并与 concrete-type tag 一起保存；不会把 Go descriptor 或 Runtime 堆对象写入 EngineData。Catalog container descriptor 仍不能经 pointer/interface 逃逸。
+
+## 不支持的写法和替代
+
+这里的引用包括指针、接口、容器、函数和实体视图。对实际调用的函数，编译器也检查其中的闭包和运行时走不到的分支。泛型按代入后的类型判断。当前实体按调用时传入的对象判断。
+
+| 编号 | 不支持的写法 | 替代写法 |
+|---|---|---|
+| 1 | 指向指针、接口、函数、函数数组、容器、实体视图，或含实体视图的 struct 和数组的指针 | 返回新值再赋回。需要通过指针修改时，用 struct 保存字段，视图改存 `EntityRef[T]`。 |
+| 2 | `type Q *T` 定义新的指针类型。把实体视图或含视图的值显式转成接口。把容器、函数数组、含视图的 struct 或数组显式转成另一类型 | 写 `type Q = *T`。单个视图可用 `var x I = view`，含视图的值先把视图换成 `EntityRef[T]`。其他值保留原类型。 |
+| 3 | 多返回值中有接口、容器、函数，或含引用的 struct、数组 | 将可放入 struct 的结果合在一起，单独返回。查找失败时可用 `nil` 指针或 `nil` 接口表示。 |
+| 4 | 给容器或实体视图返回值命名 | 省略结果名，显式 `return v`。 |
+| 5 | 容器变量先声明后赋值、在闭包中替换外层容器变量、用 `for v = range seq` 或 `for _, v = range a` 替换容器变量 | 声明时给值。让闭包返回容器，或替换 struct 字段。循环用 `for _, x := range a { v = x }`。普通赋值、交换和 `v, n := w, 1` 仍可用。 |
+| 6 | 把返回引用或含引用值的函数放进函数数组、延后赋值、重新赋值或从另一个函数返回。经接口调用的方法返回函数或函数数组，或在多返回值中包含引用 | 用 `if` 或 `switch` 分别调用，或让接口方法返回一个非函数值。 |
+| 7 | 取接口或类型参数接收者的方法值，例如 `f := i.Next`、`defer i.Close()`。接口字段、嵌入的接口和 `I(x)` 同样受限 | 直接调用，或写 `f := func() int { return i.Next() }`、`defer func() { i.Close() }()`。 |
+| 8 | 把容器、含视图的 struct 或数组放入接口。用库类型或其提升方法满足带方法的接口，或用提升方法满足泛型约束。用库类型满足返回自身类型的泛型约束。把 struct 赋给它自己的接口字段，例如 `e.Shape = e` | 用自己的 struct 包装并实现方法。视图改存 `EntityRef[T]`。嵌入接口可以包装其他类型，例如 `var s Shape = Logged{circle}`，也可以多层包装。 |
+| 9 | 用变量下标访问可变参数中的容器、函数数组、视图或含容器或视图的值。遍历容器、含容器的值或函数数组组成的可变参数。遍历函数类型的可变参数时给循环变量重新赋值。把可变参数转成定长数组或数组指针 | 容器改用定长数组参数。视图用 `range`。换函数前先写 `g := f`。需要定长数组时逐个填入元素。 |
+| 10 | 用 `struct{}`、`[0]T` 或只含零槽字段的类型作容器元素、`ArrayMap` 的值或键、关卡内存中的指针目标，或用变量下标读取这种类型的可变参数 | 用 `bool` 或数值。只需保存一组键时用 `ArraySet[K]`。 |
+| 11 | 在关卡内存、关卡数据、实体字段或包级变量中保存实体视图，包括 struct 字段和数组元素 | 保存 `EntityRef[T]`，访问时调用 `Get()`。 |
+| 12 | 将当前实体或其基类视图装入 struct、数组、容器或接口，作为可变参数、返回值，和其他视图比较，赋给已有变量，或给保存它的局部变量改指 | 直接使用、传给普通参数或赋给新变量。允许 `_ = n`、与 `nil` 比较。存储和比较用 `play.CurrentEntityRef[T]()` 等。访问自己的 `memory`、`exported` 字段时直接传 `n`，也可传普通 mixin 的指针 `&n.Timed`。 |
+| 13 | Archetype callback 用值接收者 | 改成 `func (n *Note) UpdateSequential()`。普通方法仍可用值接收者。 |
+| 14 | 在含 `goto` 的函数或其内嵌闭包中使用类型断言、type switch，或重新赋值指针、接口、容器、函数及含这些值的 struct 和数组（仅内嵌闭包中有 `goto` 时，外层函数同样受限） | 用带标签的 `break`、`continue`，或把相关逻辑拆到另一个函数。仅重新赋值数值、实体视图或普通值不受限。 |
+| 15 | 递归实参或接收者不是编译期常量、含指针，停止条件不是最外层 `if` 中的单个比较，或泛型递归返回接口。相互递归也受限 | 改用循环。递归不超过 255 层。每个 callback 的函数和闭包展开总数不超过 65,536，非递归调用也计入。 |
+| 16 | 整体复制、赋值、传递或返回关卡内存和关卡数据对象，包括经指针整体写入、装入其他值和调用值接收者方法。声明含指针字段时取整个对象的地址或调用它的方法。整体复制关卡内存中带容器的 struct。向持久接口字段直接写入带类型的空指针 | 把要复制的普通数据放进字段，按字段读写。无指针字段时可用指针接收者方法。向关卡内存、关卡数据和 `shared` 的接口字段写空值时直接写 `nil`。 |
+| 17 | 将 `play.Entity` 等模式接口、`play.Debug.Log` 等接口方法、`Zero[T]`、`ArchetypeID[T]`、`CurrentEntityRef[T]`、`Assert`、`Notify` 等库函数存入变量、传给函数或直接用于 `defer` | 在调用处直接写出，或用 `func() { play.Debug.Log(x) }` 包装。`sonolus.Lerp` 等计算函数仍可作为函数值使用。 |
+| 18 | 将库迭代器作为函数调用，例如 `v.Values()(f)` 或先存入 `seq` 再调用 `seq(f)` | 可保存、传递和返回迭代器，最后用 `for x := range seq` 遍历。原样转发 `seq(yield)`、`v.Extend(w.Values())` 和自己写的迭代函数仍可用。 |
+| 19 | 普通包级变量的初始值中调用非内置函数、算出无穷大或 NaN、比较接口和具体值，或变量类型含指向自身的指针。用无名类型、内置类型或库类型创建包级指针，取其他包级变量的地址，或写 `new(5)` | 使用常量表达式、静态复合值或 `len`、`cap`、`min`、`max` 等内置函数，运行时计算放在 `Preprocess` 中。给类型起名后用 `new(T)`，命名 struct 和数组也可用 `&T{…}`。对象内的指针和接口字段可以指向另一个包级对象。 |
 
 ## 标准库
 
