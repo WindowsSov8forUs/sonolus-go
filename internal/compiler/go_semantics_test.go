@@ -473,3 +473,29 @@ func (n *Note) UpdateSequential() {
 		},
 	})
 }
+
+func TestViewZeroAndTypedNil(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "struct_array_zero_and_failed_assert_view_nil",
+			imports: sonolusImp,
+			top:     "type Holder struct {\n\tE *Note\n\tK float64\n}\nfunc checkNil(e *Note) float64 {\n\tif e == nil { return 1 }\n\treturn 0\n}",
+			body:    "var h Holder\nh0 := Holder{K: 2}\nz := sonolus.Zero[[2]Holder]()\na := [2]*Note{nil, sonolus.EntityRef[Note]{Index: 0}.Get()}\na[1] = nil\nh2, ok := any(3.0).(Holder)\nvar vNil *Note\nvar i any = vNil\nif h.E == nil && h0.E == nil && z[1].E == nil && a[0] == nil && a[1] == nil && !ok && h2.E == nil && i != nil {\n\tn.Out = n.In + checkNil(nil)*10\n}",
+			in:      4,
+			want:    14,
+		},
+		{
+			name:   "map_getok_and_pop_entity_view",
+			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\te0 := sonolus.EntityRef[Note]{Index: 0}.Get()\n\te0.Shared = n.In + 20\n\tm := sonolus.NewArrayMap[float64, *Note](2)\n\tm.Set(1, e0)\n\tv1, ok1 := m.GetOK(1)\n\tv2, ok2 := m.GetOK(9)\n\tvp, okp := m.Pop(1)\n\tvp2, okp2 := m.Pop(9)\n\tif ok1 && !ok2 && v2 == nil && okp && vp == v1 && !okp2 && vp2 == nil {\n\t\tn.Out = v1.Shared\n\t}\n}\n",
+			in:     7,
+			want:   27,
+		},
+		{
+			name:   "nil_array_pointer_index_terminates_but_index_only_range_runs",
+			body:   "n.Out = 0\nfor i := range (*[3]float64)(nil) {\n\tn.Out += float64(i + 1)\n}\n_ = (*[2]float64)(nil)[0]\nn.Out = 99",
+			checks: RuntimeChecksNone,
+			want:   6,
+		},
+	})
+}

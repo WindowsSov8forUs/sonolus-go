@@ -304,7 +304,7 @@ func (l *lowerer) lowerStaticRuntimeValue(value source.StaticValue, target types
 		}
 		return lowerValue{type_: target, slots: []ir.Expr{expression}}, true
 	case source.StaticNil:
-		return zeroValue(target), true
+		return l.zeroRuntimeValue(target), true
 	case source.StaticArray:
 		array, ok := types.Unalias(target).Underlying().(*types.Array)
 		if !ok || len(value.Elements) != int(array.Len()) {
@@ -2619,6 +2619,21 @@ func (l *lowerer) copyAggregatePointerValue(name string, source lowerValue, node
 	return l.mergeAggregatePointerValue(destination, source, node)
 }
 
+// zeroOf is the zero value of t.
+func (l *lowerer) zeroOf(t types.Type, node ast.Node) lowerValue {
+	value := l.typed(lowerValue{type_: t, nilPointer: isPointerType(t)}, t)
+	switch {
+	case value.nilPointer && l.isAggregatePointerType(t):
+		return l.copyAggregatePointerValue("zero", value, node)
+	case value.nilPointer || value.entity != nil:
+		return value
+	case l.needsDescriptor(t):
+		return l.newDescriptorCell("zero", t, node)
+	default:
+		return l.zeroRuntimeValue(t)
+	}
+}
+
 func (l *lowerer) newDescriptorCell(name string, t types.Type, node ast.Node) lowerValue {
 	t = l.resolveType(t)
 	if binding, exists := l.entityBinding(t); exists {
@@ -3054,12 +3069,46 @@ func (l *lowerer) isZeroSizeType(t types.Type) bool {
 	return false
 }
 
+// zeroRuntimeValue is the zero value of t in memory. A nil entity view is -1.
 func (l *lowerer) zeroRuntimeValue(t types.Type) lowerValue {
 	t = l.resolveType(t)
-	typ := l.runtimeTypeOf(t)
-	slots := make([]ir.Expr, typ.Slots)
-	for index := range slots {
-		slots[index] = ir.Const{}
+	slots := []ir.Expr{}
+	var add func(types.Type)
+	add = func(part types.Type) {
+		part = l.resolveType(part)
+		if _, view := l.entityBinding(part); view {
+			slots = append(slots, ir.Const{Value: -1})
+			return
+		}
+		if l.containsEntityView(part) {
+			switch underlying := part.Underlying().(type) {
+			case *types.Struct:
+				for field := range underlying.Fields() {
+					add(field.Type())
+				}
+				return
+			case *types.Array:
+				for range underlying.Len() {
+					add(underlying.Elem())
+				}
+				return
+			case *types.Tuple:
+				for item := range underlying.Variables() {
+					add(item.Type())
+				}
+				return
+			}
+		}
+		for range l.runtimeTypeOf(types.NewArray(part, 1)).Slots {
+			slots = append(slots, ir.Const{})
+		}
+	}
+	if l.containsEntityView(t) {
+		add(t)
+	} else {
+		for range l.runtimeTypeOf(t).Slots {
+			slots = append(slots, ir.Const{})
+		}
 	}
 	return lowerValue{type_: t, slots: slots}
 }
@@ -3491,6 +3540,12 @@ func (l *lowerer) rebind(obj types.Object, v lowerValue) {
 	l.bind(obj, v)
 }
 
+// needsCell reports whether a variable that holds pointer needs a cell of its
+// own. A nil one does: it can still be read through, which terminates.
+func needsCell(pointer lowerValue) bool {
+	return pointer.nilPointer || canChange(pointer)
+}
+
 func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, node ast.Node) {
 	parameterType := l.resolveType(obj.Type())
 	if isInterfaceType(parameterType) {
@@ -3506,7 +3561,7 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	if l.isAggregatePointerType(parameterType) && (isAggregatePointerValue(value) || value.nilPointer) {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
-		if frame.reboundValues[obj] || canChange(value) {
+		if frame.reboundValues[obj] || needsCell(value) {
 			bound := l.fixPointer(obj, l.copyAggregatePointerValue(name, value, node))
 			bound.isCurrentEntity = value.isCurrentEntity
 			l.bind(obj, bound)
@@ -3535,7 +3590,7 @@ func (l *lowerer) bindParameter(obj *types.Var, value lowerValue, name string, n
 	if _, pointer := types.Unalias(parameterType).(*types.Pointer); pointer {
 		value.type_ = parameterType
 		frame := l.frames[len(l.frames)-1]
-		if !frame.reboundValues[obj] && !frame.addressedValues[obj] && !canChange(value) {
+		if !frame.reboundValues[obj] && !frame.addressedValues[obj] && !needsCell(value) {
 			l.bind(obj, value)
 			return
 		}
@@ -4606,7 +4661,15 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 	if base.variadic != nil && base.variadic.array != nil {
 		base = *base.variadic.array
 	}
-	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.aggregatePointer != nil {
+	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.nilPointer {
+		l.terminateRuntime(n, "nil pointer dereference")
+		elem := l.resolveType(pointer.Elem())
+		if l.containsAggregateDescriptor(elem) {
+			base = l.newAggregateVarCell("nil.array", elem, n)
+		} else {
+			base = l.allocVarZeroed("nil.array", elem, n)
+		}
+	} else if ok && base.aggregatePointer != nil {
 		base = l.loadAggregatePointer(base, pointer, n)
 	} else if ok && base.persistentPointer != nil {
 		base = l.loadPersistentPointer(base, pointer, n)
@@ -5200,7 +5263,7 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 				name := kv.Key.(*ast.Ident).Name
 				for i := 0; i < st.NumFields(); i++ {
 					if st.Field(i).Name() == name {
-						value := l.expr(kv.Value)
+						value := l.typed(l.expr(kv.Value), st.Field(i).Type())
 						if value.isCurrentEntity {
 							l.reportCurrentEntityError(kv.Value)
 							break
@@ -5219,7 +5282,7 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 					}
 				}
 			} else if pos < len(values) {
-				value := l.expr(elt)
+				value := l.typed(l.expr(elt), st.Field(pos).Type())
 				if value.isCurrentEntity {
 					l.reportCurrentEntityError(elt)
 					pos++
@@ -5263,7 +5326,7 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 				index = int(index64)
 				valueExpr = kv.Value
 			}
-			value := l.expr(valueExpr)
+			value := l.typed(l.expr(valueExpr), array.Elem())
 			if value.isCurrentEntity {
 				l.reportCurrentEntityError(valueExpr)
 				index++
@@ -5747,6 +5810,9 @@ func (l *lowerer) splitMultiValue(combined lowerValue, node ast.Node) []lowerVal
 			return nil
 		}
 		values[i] = lowerValue{type_: typ, slots: combined.slots[offset : offset+size]}
+		if binding, view := l.entityBinding(typ); view {
+			values[i].entity = &entityReferenceValue{binding: binding}
+		}
 		offset += size
 	}
 	if offset != len(combined.slots) {
@@ -5792,7 +5858,7 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 			args = append(args, callArgument{callable: callable})
 			continue
 		}
-		args = append(args, callArgument{value: l.materializeVar("call.arg", l.expr(argument), argument)})
+		args = append(args, callArgument{value: l.materializeVar("call.arg", l.typed(l.expr(argument), l.parameterType(call, i)), argument)})
 	}
 	return args
 }
@@ -6154,8 +6220,8 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			args = append(args, l.materializeVar("call.arg", value, n.Args[0]))
 		}
 	} else {
-		for _, arg := range n.Args {
-			args = append(args, l.materializeVar("call.arg", l.expr(arg), arg))
+		for index, arg := range n.Args {
+			args = append(args, l.materializeVar("call.arg", l.typed(l.expr(arg), l.parameterType(n, index)), arg))
 		}
 	}
 	if symbol, ok := catalog.LookupObject(fn); ok {
@@ -6294,6 +6360,10 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 // descriptor. It returns false and base, read if it was a persistent pointer,
 // when base has none.
 func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path []int, field types.Type) (lowerValue, bool) {
+	if base.nilPointer {
+		l.terminateRuntime(n, "nil pointer dereference")
+		return l.zeroOf(field, n), true
+	}
 	if base.persistentPointer != nil {
 		pointer, ok := types.Unalias(base.type_).(*types.Pointer)
 		if !ok {
@@ -6652,7 +6722,7 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 			value.type_ = l.typeOf(n)
 			return value
 		}
-		if isPointerType(element) || isFunctionType(element) || isInterfaceType(element) || isContainerType(element) || l.isCompileTimeOnlyValueType(element) || l.containsEntityView(element) || containsResourceHandle(element) != "" {
+		if isPointerType(element) || isFunctionType(element) || isInterfaceType(element) || isContainerType(element) || l.isCompileTimeOnlyValueType(element) || containsResourceHandle(element) != "" {
 			l.errorAt(n, "Go builtin new does not support compile-time-only element type %s", element)
 			return zeroValue(l.typeOf(n))
 		}
@@ -6723,6 +6793,21 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 	}
 	l.errorAt(n, "Go builtin %s is only supported for fixed arrays, pointers to fixed arrays, and catalog containers", builtin.Name())
 	return zeroValue(l.typeOf(n))
+}
+
+// typed gives value, which is assigned to t, that type if it is nil.
+func (l *lowerer) typed(value lowerValue, t types.Type) lowerValue {
+	if !value.nilPointer {
+		return value
+	}
+	t = l.resolveType(t)
+	if binding, view := l.entityBinding(t); view {
+		return lowerValue{type_: t, slots: l.zeroRuntimeValue(t).slots, entity: &entityReferenceValue{binding: binding}}
+	}
+	if isPointerType(t) {
+		value.type_ = t
+	}
+	return value
 }
 
 func (l *lowerer) materialize(name string, value lowerValue, node ast.Node) lowerValue {
@@ -10501,7 +10586,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		} else {
 			receiver := args[arg].value
 			receiver.type_ = l.resolveType(sourceSig.Recv().Type())
-			if isPointerType(receiver.type_) && (frame.reboundValues[sourceSig.Recv()] || canChange(receiver)) {
+			if isPointerType(receiver.type_) && (frame.reboundValues[sourceSig.Recv()] || needsCell(receiver)) {
 				l.bindParameter(sourceSig.Recv(), receiver, sourceSig.Recv().Name(), n)
 			} else {
 				if receiver.isCurrentEntity && frame.reboundValues[sourceSig.Recv()] {
@@ -11604,7 +11689,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 				values = []lowerValue{l.materialize("assignment.rhs", value, assertion), present}
 			} else {
 				matches := source.type_ != nil && target != nil && (types.AssignableTo(source.type_, target) || types.Identical(source.type_, target))
-				value := zeroValue(target)
+				value := l.zeroOf(target, assertion)
 				if matches {
 					value = source
 					value.type_ = target
@@ -11646,6 +11731,11 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		l.errorAt(n, "multiple assignment requires one value per target or one statically typed multi-value result")
 		return
 	}
+	for i, lhs := range n.Lhs {
+		if !skipStore[i] {
+			values[i] = l.typed(values[i], l.typeOf(lhs))
+		}
+	}
 	for i := 1; i < len(n.Lhs); i++ {
 		destinations[i] = l.detachDestination(destinations[i], n.Lhs[:i], destinations[:i], n.Lhs[i])
 	}
@@ -11657,12 +11747,6 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if isFunctionType(objectType) {
 			l.rejectFunctionAssignment(n.Lhs[i])
 			return
-		}
-		if binding, entityView := l.entityBinding(objectType); entityView && values[i].nilPointer {
-			identifier := n.Lhs[i].(*ast.Ident)
-			l.bind(object, l.newEntityViewLocal(identifier.Name, objectType, binding, identifier))
-			skipStore[i] = true
-			continue
 		}
 		if values[i].interface_ != nil {
 			identifier := n.Lhs[i].(*ast.Ident)
@@ -11685,7 +11769,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if l.isAggregatePointerType(objectType) && (isAggregatePointerValue(values[i]) || values[i].nilPointer) {
 			frame := l.frames[len(l.frames)-1]
 			values[i].type_ = objectType
-			if frame.reboundValues[object] || values[i].aggregatePointer != nil {
+			if frame.reboundValues[object] || values[i].aggregatePointer != nil || values[i].nilPointer {
 				identifier := n.Lhs[i].(*ast.Ident)
 				bound := l.fixPointer(object, l.copyAggregatePointerValue(identifier.Name, values[i], identifier))
 				bound.isCurrentEntity = values[i].isCurrentEntity
@@ -12108,6 +12192,9 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	if pointer, ok := types.Unalias(collection.type_).(*types.Pointer); ok {
 		if array, arrayOK := types.Unalias(pointer.Elem()).Underlying().(*types.Array); arrayOK {
 			pointerArray = array
+			if n.Value != nil && collection.nilPointer {
+				l.terminateRuntime(n.X, "nil pointer dereference")
+			}
 			if !blankExpr(n.Value) {
 				// The pointer is read once, the array in every pass.
 				switch {
@@ -12331,7 +12418,7 @@ func (l *lowerer) collectionLoop(n *ast.RangeStmt, label string, collection, poi
 		} else if collection.variadic != nil && isFunctionType(elementType) {
 			element = lowerValue{type_: elementType, callable: indexedCallableVariant(l, collection.variadic.callables, index, n)}
 		} else if collection.variadic != nil && arrayLength == 0 {
-			element = zeroValue(elementType)
+			element = l.zeroRuntimeValue(elementType)
 		} else if pointerArray != nil {
 			element = l.attachLevelGlobalAggregate(l.element(&ast.IndexExpr{X: n.X, Index: n.X}, pointerCollection, index), n)
 		} else if size == 0 {
