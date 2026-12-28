@@ -353,8 +353,8 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 	}
 	target := l.resolveType(variable.Type())
 	if l.containsAggregateDescriptor(target) {
-		l.errorAt(node, "package value %s cannot contain callback-local descriptors", variable.Name())
-		return lowerValue{}, true
+		l.errorAt(node, "%s", scopePackageDescriptorVarError(variable.Name()))
+		return l.placeholderValue(target, node), true
 	}
 	switch underlying := types.Unalias(target).Underlying().(type) {
 	case *types.Basic, *types.Struct:
@@ -383,7 +383,11 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 	}
 	value, ok := l.lowerStaticRuntimeValue(binding.Value, target, node)
 	if !ok {
-		l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, target); bad {
+			l.errorAt(node, "%s", msg)
+		} else {
+			l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
+		}
 		return l.placeholderValue(target, node), true
 	}
 	value.immutablePackage = true
@@ -606,12 +610,12 @@ func (l *lowerer) persistentPointerAddress(value lowerValue, storage string, nod
 		return l.selectPersistentPointerAddress(value.aggregatePointer.tag.slots[0], addresses, storage, node)
 	}
 	if len(value.places) == 0 {
-		l.errorAt(node, "persistent pointer assignment requires a level global address or nil")
+		l.errorAt(node, "address of a local variable cannot be stored in level or entity storage")
 		return nil, false
 	}
 	first, ok := value.places[0].(ir.MemoryPlace)
 	if !ok || first.Storage != storage || first.Stride != 1 {
-		l.errorAt(node, "persistent pointer assignment requires an address in %s", storage)
+		l.errorAt(node, "address outside %s cannot be stored in level or entity storage", storage)
 		return nil, false
 	}
 	for _, raw := range value.places {
@@ -966,8 +970,20 @@ func (l *lowerer) storeInterfaceValue(destination, source lowerValue, node ast.N
 		return destination
 	}
 	storeConcrete := func(value lowerValue) {
-		if value.type_ == nil || isInterfaceType(value.type_) || value.callable != nil || isContainerValue(value) || value.entity == nil && l.containsEntityView(value.type_) {
-			l.errorAt(node, "finite static interface requires a non-escaping concrete runtime value")
+		if value.callable != nil || isFunctionType(value.type_) {
+			l.errorAt(node, "%s", scopeFunctionStorageError("interface "+scopeTypeString(l.pkg.Types, destination.type_)))
+			variant.poisoned = true
+			destination.poisoned = true
+			return
+		}
+		if value.type_ == nil || isInterfaceType(value.type_) || isContainerValue(value) || value.entity == nil && l.containsEntityView(value.type_) {
+			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, value.type_); bad {
+				l.errorAt(node, "%s", msg)
+			} else {
+				l.errorAt(node, "finite static interface requires a non-escaping concrete runtime value")
+			}
+			variant.poisoned = true
+			destination.poisoned = true
 			return
 		}
 		index := -1
@@ -979,7 +995,9 @@ func (l *lowerer) storeInterfaceValue(destination, source lowerValue, node ast.N
 		}
 		if index < 0 {
 			if variant.persistent {
-				l.errorAt(node, "persistent interface %s does not include concrete pointer type %s", destination.type_, value.type_)
+				l.errorAt(node, "%s cannot be stored in level or entity storage; store a pointer to a package or level object instead", scopeTypeString(l.pkg.Types, value.type_))
+				variant.poisoned = true
+				destination.poisoned = true
 				return
 			}
 			payload := l.own(variant.history, func() lowerValue {
@@ -997,6 +1015,8 @@ func (l *lowerer) storeInterfaceValue(destination, source lowerValue, node ast.N
 			})
 			if !ok {
 				l.errorAt(node, "finite static interface exceeds 256 concrete alternatives")
+				variant.poisoned = true
+				destination.poisoned = true
 				return
 			}
 		}
@@ -1123,7 +1143,7 @@ func (l *lowerer) lowerLevelGlobalValue(node ast.Node, declaration *LevelGlobalF
 		} else if hasAnyResourceHandle(declaration.Type) {
 			l.errorAt(node, "%s", scopeResourceHandleStorageError())
 		} else {
-			l.errorAt(node, "%s cannot be stored in level or entity storage", scopeTypeString(l.pkg.Types, declaration.Type))
+			l.errorAt(node, "%s", scopeStorageUnsupportedError(l.pkg.Types, declaration.Type))
 		}
 		return l.placeholderValue(declaration.Type, node)
 	}
@@ -3588,6 +3608,22 @@ func (l *lowerer) store(dst, src lowerValue, node ast.Node) {
 		return
 	}
 	if len(dst.places) != len(src.slots) {
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, dst.type_); bad {
+			l.errorAt(node, "%s", msg)
+			return
+		}
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, src.type_); bad {
+			l.errorAt(node, "%s", msg)
+			return
+		}
+		if isContainerType(dst.type_) || isContainerType(src.type_) {
+			l.errorAt(node, "%s", scopeContainerClearError())
+			return
+		}
+		if isFunctionType(dst.type_) || isFunctionType(src.type_) {
+			l.errorAt(node, "%s", scopeFunctionStorageError("this assignment target"))
+			return
+		}
 		l.errorAt(node, "assignment layout mismatch: %d places for %d slots", len(dst.places), len(src.slots))
 		return
 	}
@@ -4071,7 +4107,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	if typed, ok := l.pkg.TypesInfo.Types[expr]; ok && typed.Value != nil && !isCall {
 		value, representable := constantExpr(typed.Value)
 		if !representable {
-			l.errorAt(expr, "constant is not representable at runtime")
+			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, l.resolveType(typed.Type)); bad {
+				l.errorAt(expr, "%s", msg)
+			} else {
+				l.errorAt(expr, "constant is not representable at runtime")
+			}
 			return lowerValue{}
 		}
 		return lowerValue{type_: typed.Type, slots: []ir.Expr{value}}
@@ -4083,7 +4123,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		v := l.pkg.TypesInfo.Types[n].Value
 		expr, ok := constantExpr(v)
 		if !ok {
-			l.errorAt(n, "constant is not representable at runtime")
+			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, l.resolveType(l.pkg.TypesInfo.TypeOf(n))); bad {
+				l.errorAt(n, "%s", msg)
+			} else {
+				l.errorAt(n, "constant is not representable at runtime")
+			}
 			return lowerValue{}
 		}
 		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{expr}}
@@ -4110,10 +4154,23 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		if c, ok := obj.(*types.Const); ok {
 			expr, representable := constantExpr(c.Val())
 			if !representable {
-				l.errorAt(n, "constant %s is not representable at runtime", c.Name())
+				if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, l.resolveType(c.Type())); bad {
+					l.errorAt(n, "%s", msg)
+				} else {
+					l.errorAt(n, "constant %s is not representable at runtime", c.Name())
+				}
 				return lowerValue{}
 			}
 			return lowerValue{type_: c.Type(), slots: []ir.Expr{expr}}
+		}
+		idType := l.resolveType(l.pkg.TypesInfo.TypeOf(n))
+		if _, isFn := obj.(*types.Func); isFn || isFunctionType(idType) {
+			l.errorAt(n, "%s", scopeFunctionStorageError("this value"))
+			return l.placeholderValue(idType, n)
+		}
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, idType); bad {
+			l.errorAt(n, "%s", msg)
+			return l.placeholderValue(idType, n)
 		}
 		l.errorAt(n, "unsupported identifier %s", n.Name)
 	case *ast.StarExpr:
@@ -4326,6 +4383,14 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		op, ok := binaryRuntime[n.Op]
 		if !ok || len(a.slots) != 1 || len(b.slots) != 1 {
+			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, a.type_); bad {
+				l.errorAt(n, "%s", msg)
+				return lowerValue{}
+			}
+			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, b.type_); bad {
+				l.errorAt(n, "%s", msg)
+				return lowerValue{}
+			}
 			l.errorAt(n, "unsupported binary operation %s", n.Op)
 			return lowerValue{}
 		}
@@ -4340,7 +4405,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		result := ir.Expr(ir.RuntimeCall{Function: op, Args: []ir.Expr{a.slots[0], b.slots[0]}, Result: irTypeOf(resultType), Pure: true, Pos: sourcePos(l.pkg, n.Pos())})
 		if n.Op == token.QUO {
 			if kind, supported := runtimeBasicKind(resultType); !supported {
-				l.errorAt(n, "runtime arithmetic does not support %s", resultType)
+				if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, resultType); bad {
+					l.errorAt(n, "%s", msg)
+				} else {
+					l.errorAt(n, "runtime arithmetic does not support %s", resultType)
+				}
 				return zeroValue(resultType)
 			} else if isRuntimeIntegerKind(kind) {
 				result = ir.RuntimeCall{Function: resource.RuntimeFunctionTrunc, Args: []ir.Expr{result}, Result: irTypeOf(resultType), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}
@@ -4563,6 +4632,14 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 	}
 	arr, ok := types.Unalias(base.type_).Underlying().(*types.Array)
 	if !ok || len(index.slots) != 1 {
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, base.type_); bad {
+			l.errorAt(n, "%s", msg)
+			return lowerValue{}
+		}
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, index.type_); bad {
+			l.errorAt(n, "%s", msg)
+			return lowerValue{}
+		}
 		l.errorAt(n, "only array indexing is supported")
 		return lowerValue{}
 	}
@@ -5128,6 +5205,10 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 		}
 		return out
 	}
+	if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, t); bad {
+		l.errorAt(n, "%s", msg)
+		return out
+	}
 	l.errorAt(n, "unsupported composite literal type %s", t)
 	return out
 }
@@ -5210,7 +5291,7 @@ func (l *lowerer) aggregateComposite(n *ast.CompositeLit, t types.Type) lowerVal
 			l.mergePointerValue(destination, source, valueExpression)
 		case destination.containerVariant != nil:
 			if !isContainerValue(source) {
-				l.errorAt(valueExpression, "container aggregate item requires a container source")
+				l.errorAt(valueExpression, "%s", scopeContainerClearError())
 				continue
 			}
 			l.mergeContainerValue(destination, source, valueExpression)
@@ -5714,7 +5795,13 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			return value
 		}
 		if len(value.slots) != l.runtimeTypeOf(target).Slots {
-			l.errorAt(n, "conversion from %s to %s changes runtime layout", value.type_, target)
+			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, target); bad {
+				l.errorAt(n, "%s", msg)
+			} else if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, value.type_); bad {
+				l.errorAt(n, "%s", msg)
+			} else {
+				l.errorAt(n, "conversion from %s to %s changes runtime layout", value.type_, target)
+			}
 			return zeroValue(target)
 		}
 		targetKind, targetSupported := runtimeBasicKind(target)
@@ -5722,7 +5809,13 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 		_, sourceTypeParameter := types.Unalias(value.type_).(*types.TypeParam)
 		if targetKind != types.Invalid || sourceKind != types.Invalid || sourceTypeParameter {
 			if !targetSupported || (!sourceSupported && !sourceTypeParameter) {
-				l.errorAt(n, "runtime conversion from %s to %s is not supported", value.type_, target)
+				if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, target); bad {
+					l.errorAt(n, "%s", msg)
+				} else if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, value.type_); bad {
+					l.errorAt(n, "%s", msg)
+				} else {
+					l.errorAt(n, "runtime conversion from %s to %s is not supported", value.type_, target)
+				}
 				return zeroValue(target)
 			}
 			if isRuntimeIntegerKind(targetKind) && (sourceKind == types.Float64 || sourceTypeParameter) {
@@ -5773,7 +5866,7 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 	if fn == nil {
 		if isFunctionType(l.pkg.TypesInfo.TypeOf(n.Fun)) {
 			if field, ok := calledObject(l.pkg, n.Fun).(*types.Var); ok && field.IsField() {
-				l.errorAt(n, "function stored in struct field %s cannot be called", field.Name())
+				l.errorAt(n, "%s", scopeFunctionStorageError("struct field "+field.Name()))
 				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
 			}
 			_ = l.expr(n.Fun)
@@ -5843,8 +5936,12 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 				return lowerValue{type_: target, nilPointer: true}
 			}
 			if isFunctionType(target) || isInterfaceType(target) || isContainerType(target) || l.isCompileTimeOnlyValueType(target) || containsResourceHandle(target) != "" {
-				l.errorAt(n, "Zero does not support compile-time-only type %s", target)
-				return lowerValue{type_: target}
+				if isContainerType(target) {
+					l.errorAt(n, "%s", scopeContainerClearError())
+				} else {
+					l.errorAt(n, "Zero does not support compile-time-only type %s", target)
+				}
+				return l.placeholderValue(target, n)
 			}
 			return l.zeroRuntimeValue(target)
 		case "sonolus.SlotsOf":
@@ -6077,7 +6174,7 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
 	}
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
-		l.errorAt(call, "static interface variant has no alternatives")
+		l.errorAt(call, "%s", scopeNilInterfaceCallError())
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
 	}
 	resultType := l.pkg.TypesInfo.TypeOf(call)
@@ -6293,6 +6390,10 @@ func (l *lowerer) concreteMethod(n ast.Node, method *types.Func, value lowerValu
 }
 
 func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lowerValue {
+	if t := l.resolveType(l.pkg.TypesInfo.TypeOf(selector.X)); isFunctionType(t) {
+		l.errorAt(selector, "a function type cannot have methods here; use a function or an interface")
+		return l.placeholderValue(t, selector)
+	}
 	if index := l.pkg.TypesInfo.Selections[selector].Index(); len(index) > 1 {
 		return l.methodReceiver(selector, fn, l.base(selector.X), index)
 	}
@@ -6971,7 +7072,7 @@ func (l *lowerer) mergeContainerValue(destination, source lowerValue, node ast.N
 		return destination
 	}
 	if !isContainerValue(source) {
-		l.errorAt(node, "container assignment requires a catalog container value")
+		l.errorAt(node, "%s", scopeContainerClearError())
 		return destination
 	}
 	if destination.containerVariant == nil {
@@ -7123,7 +7224,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		}
 		for _, held := range []types.Type{key, element} {
 			if l.elementHasDescriptor(held) {
-				l.errorAt(n, "container element type %s has a pointer, interface, container, or function; store values, an array index, or an EntityRef instead", held)
+				l.errorAt(n, "%s", scopeContainerElementDescriptorError(l.pkg.Types, held))
 			}
 		}
 		keySize := 0
@@ -7155,7 +7256,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	if len(args) != 0 && args[0].container == nil && args[0].containerVariant != nil {
 		receiver := args[0]
 		if made := receiver.containerVariant.alternatives; len(made) != 0 && l.holdsDescriptors(made[0].container) {
-			return l.zeroRuntimeValue(l.pkg.TypesInfo.TypeOf(n))
+			return l.placeholderValue(l.resolveType(l.pkg.TypesInfo.TypeOf(n)), n)
 		}
 		return l.dispatchContainerValue(n, receiver, func(alternative lowerValue) lowerValue {
 			direct := append([]lowerValue(nil), args...)
@@ -7169,7 +7270,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	}
 	receiver, c := args[0], args[0].container
 	if l.holdsDescriptors(c) {
-		return l.zeroRuntimeValue(l.pkg.TypesInfo.TypeOf(n))
+		return l.placeholderValue(l.resolveType(l.pkg.TypesInfo.TypeOf(n)), n)
 	}
 	size := receiver.slots[0]
 	scalar := func(expr ir.Expr, t types.Type) lowerValue { return lowerValue{type_: t, slots: []ir.Expr{expr}} }
@@ -9367,6 +9468,10 @@ func (l *lowerer) inlineInterfaceMethodExpression(call *ast.CallExpr, method *ty
 		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
 	}
 	if receiver.type_ == nil || isInterfaceType(receiver.type_) {
+		if receiver.nilPointer {
+			l.errorAt(call, "%s", scopeNilInterfaceCallError())
+			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		}
 		l.errorAt(call, "interface method expression %s requires a finite concrete receiver", method.FullName())
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
 	}
@@ -11243,6 +11348,48 @@ func (l *lowerer) runsUserCode(expr ast.Expr) bool {
 }
 
 func (l *lowerer) assign(n *ast.AssignStmt) {
+	if len(n.Lhs) > 1 {
+		hasFunc := false
+		for _, lhs := range n.Lhs {
+			if blankExpr(lhs) {
+				continue
+			}
+			lt := l.resolveType(l.pkg.TypesInfo.TypeOf(lhs))
+			_, isArr := callableArrayType(lt)
+			if isFunctionType(lt) || isArr {
+				hasFunc = true
+				break
+			}
+		}
+		if hasFunc {
+			prevErrs := len(l.errs)
+			if len(n.Rhs) == 1 {
+				_ = l.expr(n.Rhs[0])
+			}
+			if len(n.Rhs) != 1 || len(l.errs) == prevErrs {
+				l.errorAt(n, "%s", scopeMultiFunctionAssignError())
+			}
+			for _, lhs := range n.Lhs {
+				id, ok := ast.Unparen(lhs).(*ast.Ident)
+				if !ok || id.Name == "_" {
+					continue
+				}
+				obj := l.pkg.TypesInfo.Defs[id]
+				if obj == nil {
+					continue
+				}
+				ot := l.resolveType(obj.Type())
+				if isFunctionType(ot) {
+					cell := l.newCallableCell(id.Name, nil, id)
+					cell.poisoned = true
+					l.bindCallable(obj, cell)
+				} else {
+					l.bind(obj, l.placeholderValue(ot, id))
+				}
+			}
+			return
+		}
+	}
 	if len(n.Lhs) == 1 && len(n.Rhs) == 1 {
 		if _, callableArray := callableArrayType(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Lhs[0]))); callableArray {
 			identifier, ok := n.Lhs[0].(*ast.Ident)
@@ -11301,7 +11448,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		}
 		identifier, ok := n.Lhs[0].(*ast.Ident)
 		if !ok {
-			l.errorAt(n.Lhs[0], "static callable can only be stored in a local variable")
+			l.errorAt(n.Lhs[0], "%s", scopeFunctionStorageError(scopeNodeText(l.pkg.Fset, n.Lhs[0])))
 			return
 		}
 		callable, ok := l.staticCallable(n.Rhs[0])
@@ -11708,7 +11855,11 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			identifier, ok := lhs.(*ast.Ident)
 			if !ok {
 				destination := destinations[i]
-				if destination.entity == nil || destination.entity.binding.declaration != values[i].entity.binding.declaration {
+				if destination.entity == nil {
+					l.errorAt(lhs, "%s cannot be stored in level or entity storage; use EntityRef[T] instead", scopeTypeString(l.pkg.Types, values[i].type_))
+					continue
+				}
+				if destination.entity.binding.declaration != values[i].entity.binding.declaration {
 					l.errorAt(lhs, "EntityRef.Get view storage must keep one static archetype target")
 					continue
 				}
@@ -11938,6 +12089,10 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		array, ok = pointerArray, true
 	}
 	if !ok && collection.container == nil && collection.variadic == nil {
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, collection.type_); bad {
+			l.errorAt(n.X, "%s", msg)
+			return
+		}
 		l.errorAt(n.X, "range is only supported for int values, fixed arrays or pointers to fixed arrays, variadic parameters, and catalog containers")
 		return
 	}

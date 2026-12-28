@@ -283,6 +283,76 @@ func TestScopeRules(t *testing.T) {
 			name: "r19_ok",
 			src:  scopePlayProgram("", "type Box struct{ X float64 }\nvar gBox = &Box{X: 3}\nfunc (n *Note) Preprocess() {}", "n.Mem = gBox.X"),
 		},
+		// Limit 2 (incl. crash case)
+		{
+			name:    "lim2_bad",
+			src:     scopePlayProgram(sonolusImp, "type R interface{ Read() float64 }\ntype V float64\nfunc (v V) Read() float64 { return float64(v) }\nfunc take(i int, a [1]R) float64 { return a[i].Read() }", "m := sonolus.NewVarArray[[1]R](2)\nif n.Val > 0 { m = sonolus.NewVarArray[[1]R](3) }\nn.Mem = take(int(n.Val)%1, m.Get(0))"),
+			wantErr: "container element type [1]R has a pointer, interface, container, or function",
+		},
+		{
+			name: "lim2_ok",
+			src:  scopePlayProgram(sonolusImp, "", "m := sonolus.NewVarArray[sonolus.EntityRef[Note]](2)\nm.Append(sonolus.EntityRef[Note]{Index: 0})\nn.Mem = m.Get(0).Get().Val"),
+		},
+		// Limit 3
+		{
+			name:    "lim3_bad",
+			src:     scopePlayProgram("", "type BadEnt struct {\n\tplay.Archetype `archetype:\"name=BadEnt\"`\n\tP *float64 `archetype:\"memory\"`\n}", "n.Mem = 1"),
+			wantErr: "*float64 cannot be stored in level or entity storage",
+		},
+		{
+			name: "lim3_ok",
+			src:  scopePlayProgram("", "type Box struct{ X float64 }\nvar gBox = &Box{X: 3}\nfunc (n *Note) Preprocess() {}", "n.Mem = gBox.X"),
+		},
+		// Limit 4
+		{
+			name:    "lim4_bad",
+			src:     scopePlayProgram("", "func add1() float64 { return 1 }", "s := struct{ F func() float64 }{F: add1}\nn.Mem = s.F()"),
+			wantErr: "a function cannot be stored in",
+		},
+		{
+			name: "lim4_ok",
+			src:  scopePlayProgram("", "", "s := struct{ X float64; F func() }{X: 5}\nn.Mem = s.X"),
+		},
+		// Limit 5
+		{
+			name:    "lim5_bad",
+			src:     scopePlayProgram(sonolusImp, "", "v := sonolus.NewVarArray[float64](2)\nv = sonolus.Zero[sonolus.VarArray[float64]]()\nn.Mem = float64(v.Len())"),
+			wantErr: "a container cannot be cleared by assignment",
+		},
+		{
+			name: "lim5_ok",
+			src:  scopePlayProgram(sonolusImp, "", "v := sonolus.NewVarArray[float64](2)\nv.Append(1)\nv.Clear()\nn.Mem = float64(v.Len())"),
+		},
+		// Limit 6
+		{
+			name:    "lim6_bad",
+			src:     scopePlayProgram("", "", "s := []float64{1, 2}\nn.Mem = s[0]"),
+			wantErr: "type []float64 is not supported in callbacks",
+		},
+		{
+			name: "lim6_ok",
+			src:  scopePlayProgram("", "", "s := [2]float64{1, 2}\nn.Mem = s[0]"),
+		},
+		// Limit 8
+		{
+			name:    "lim8_bad",
+			src:     scopePlayProgram("", "type R interface{ Read() float64 }", "var r R\nn.Mem = r.Read()"),
+			wantErr: "method called on an interface that is always nil",
+		},
+		{
+			name: "lim8_ok",
+			src:  scopePlayProgram("", "type R interface{ Read() float64 }\ntype V float64\nfunc (v V) Read() float64 { return float64(v) }", "var r R = V(3)\nn.Mem = r.Read()"),
+		},
+		// D14
+		{
+			name:    "d14_bad",
+			src:     scopePlayProgram("", "func f1(x float64) float64 { return x + 1 }", "f, x := f1, 2.0\nn.Mem = f(x)"),
+			wantErr: "a statement that declares or assigns a function must have only one variable",
+		},
+		{
+			name: "d14_ok",
+			src:  scopePlayProgram("", "func f1(x float64) float64 { return x + 1 }", "f := f1\nx := 2.0\nn.Mem = f(x)"),
+		},
 		// Loop re-lowering scope state rollback
 		{
 			name:    "loop_relower_bad",

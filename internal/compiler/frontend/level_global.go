@@ -330,12 +330,18 @@ func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.
 		if keyType != nil {
 			keySize, err = layoutSize(keyType)
 			if err != nil {
-				return declaration, []error{fmt.Errorf("%s key: %w", name, err)}
+				if hasContainerElementDescriptor(keyType) {
+					return declaration, []error{fmt.Errorf("%s key: %s", name, scopeContainerElementDescriptorError(nil, keyType))}
+				}
+				return declaration, []error{fmt.Errorf("%s key: %s", name, scopeStorageUnsupportedError(nil, keyType))}
 			}
 		}
 		elementSize, err := layoutSize(elementType)
 		if err != nil {
-			return declaration, []error{fmt.Errorf("%s element: %w", name, err)}
+			if hasContainerElementDescriptor(elementType) {
+				return declaration, []error{fmt.Errorf("%s element: %s", name, scopeContainerElementDescriptorError(nil, elementType))}
+			}
+			return declaration, []error{fmt.Errorf("%s element: %s", name, scopeStorageUnsupportedError(nil, elementType))}
 		}
 		stride := keySize + elementSize
 		if stride < 0 || capacity > (math.MaxInt-1)/max(1, stride) {
@@ -431,7 +437,7 @@ func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.
 	}
 	size, err := layoutSize(t)
 	if err != nil {
-		return declaration, []error{fmt.Errorf("%s: %w", name, err)}
+		return declaration, []error{fmt.Errorf("%s: %s", name, scopeStorageUnsupportedError(nil, t))}
 	}
 	declaration.Size = size
 	return declaration, nil

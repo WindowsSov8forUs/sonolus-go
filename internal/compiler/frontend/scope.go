@@ -2002,8 +2002,87 @@ func (l *lowerer) checkPackageVarScope(object types.Object, node ast.Node) (lowe
 				return l.placeholderValue(target, node), true
 			}
 		}
+		return lowerValue{}, false
+	}
+	if isInterfaceType(target) || l.containsAggregateDescriptor(target) {
+		l.errorAt(node, "%s", scopePackageDescriptorVarError(variable.Name()))
+		return l.placeholderValue(target, node), true
 	}
 	return lowerValue{}, false
+}
+
+func scopeContainerElementDescriptorError(pkg *types.Package, t types.Type) string {
+	return fmt.Sprintf("container element type %s has a pointer, interface, container, or function; store values, an array index, or an EntityRef instead", scopeTypeString(pkg, t))
+}
+
+func scopePackageDescriptorVarError(name string) string {
+	return fmt.Sprintf("package variable %s cannot hold an interface, or a struct or array with pointers, interfaces or functions; use a package pointer, e.g. var p = &T{...}", name)
+}
+
+func scopeStorageUnsupportedError(pkg *types.Package, t types.Type) string {
+	if msg, bad := unsupportedCallbackTypeReason(pkg, t); bad {
+		return msg
+	}
+	return fmt.Sprintf("%s cannot be stored in level or entity storage", scopeTypeString(pkg, t))
+}
+
+func scopeFunctionStorageError(where string) string {
+	return fmt.Sprintf("a function cannot be stored in %s; keep it in a local variable, pass it as an argument, or call it directly", where)
+}
+
+func scopeContainerClearError() string {
+	return "a container cannot be cleared by assignment; call Clear() on the container, or assign a container created with NewVarArray, NewArrayMap, or NewArraySet"
+}
+
+func scopeNilInterfaceCallError() string {
+	return "method called on an interface that is always nil"
+}
+
+func scopeMultiFunctionAssignError() string {
+	return "a statement that declares or assigns a function must have only one variable; split it"
+}
+
+func unsupportedCallbackTypeReason(pkg *types.Package, t types.Type) (string, bool) {
+	return unsupportedCallbackTypeWithin(pkg, t, map[types.Type]bool{})
+}
+
+func unsupportedCallbackTypeWithin(pkg *types.Package, t types.Type, seen map[types.Type]bool) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	un := types.Unalias(t)
+	if isSonolusType(un) || isEntityViewType(un) || seen[un] {
+		return "", false
+	}
+	seen[un] = true
+	switch u := un.Underlying().(type) {
+	case *types.Slice:
+		return fmt.Sprintf("type %s is not supported in callbacks; use a fixed array [N]T or sonolus.VarArray[T]", scopeTypeString(pkg, un)), true
+	case *types.Map:
+		return fmt.Sprintf("type %s is not supported in callbacks; use sonolus.ArrayMap[K, V]", scopeTypeString(pkg, un)), true
+	case *types.Chan:
+		return fmt.Sprintf("type %s is not supported in callbacks", scopeTypeString(pkg, un)), true
+	case *types.Basic:
+		switch u.Kind() {
+		case types.String, types.UntypedString:
+			return fmt.Sprintf("type %s is not supported in callbacks", scopeTypeString(pkg, un)), true
+		case types.Complex64, types.Complex128, types.UntypedComplex:
+			return fmt.Sprintf("type %s is not supported in callbacks", scopeTypeString(pkg, un)), true
+		case types.Int8, types.Int16, types.Int32, types.Uint, types.Uint8, types.Uint16, types.Uint32, types.Uint64, types.Uintptr, types.Float32:
+			return fmt.Sprintf("type %s is not supported in callbacks; use int, int64, or float64", scopeTypeString(pkg, un)), true
+		}
+	case *types.Pointer:
+		return unsupportedCallbackTypeWithin(pkg, u.Elem(), seen)
+	case *types.Array:
+		return unsupportedCallbackTypeWithin(pkg, u.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if msg, bad := unsupportedCallbackTypeWithin(pkg, u.Field(i).Type(), seen); bad {
+				return msg, true
+			}
+		}
+	}
+	return "", false
 }
 
 // derefCurrentEntity marks the content of the current entity: it is a value, not the pointer.

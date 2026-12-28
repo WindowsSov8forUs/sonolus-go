@@ -325,13 +325,21 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		if keyType != nil {
 			keySize, err = layoutSize(keyType)
 			if err != nil {
-				c.errs = append(c.errs, fmt.Errorf("%s key: %w", fieldPath, err))
+				if hasContainerElementDescriptor(keyType) {
+					c.errs = append(c.errs, fmt.Errorf("%s key: %s", fieldPath, scopeContainerElementDescriptorError(owner.Obj().Pkg(), keyType)))
+				} else {
+					c.errs = append(c.errs, fmt.Errorf("%s key: %s", fieldPath, scopeStorageUnsupportedError(owner.Obj().Pkg(), keyType)))
+				}
 				return
 			}
 		}
 		elementSize, err = layoutSize(elementType)
 		if err != nil {
-			c.errs = append(c.errs, fmt.Errorf("%s element: %w", fieldPath, err))
+			if hasContainerElementDescriptor(elementType) {
+				c.errs = append(c.errs, fmt.Errorf("%s element: %s", fieldPath, scopeContainerElementDescriptorError(owner.Obj().Pkg(), elementType)))
+			} else {
+				c.errs = append(c.errs, fmt.Errorf("%s element: %s", fieldPath, scopeStorageUnsupportedError(owner.Obj().Pkg(), elementType)))
+			}
 			return
 		}
 		size = 1 + capacity*(keySize+elementSize)
@@ -339,7 +347,7 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		c.errs = append(c.errs, fmt.Errorf("%s: cap is only valid for container fields", fieldPath))
 	}
 	if err != nil {
-		c.errs = append(c.errs, fmt.Errorf("%s: %w", fieldPath, err))
+		c.errs = append(c.errs, fmt.Errorf("%s: %s", fieldPath, scopeStorageUnsupportedError(owner.Obj().Pkg(), field.Type())))
 		return
 	}
 	externalName := tag.Items["name"]

@@ -1392,7 +1392,7 @@ func TestSliceConditionsReportInsteadOfPanicking(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	for _, line := range []string{"play.go:8:", "play.go:16:", "play.go:24:", "play.go:30:", "play.go:32:"} {
-		if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), "only array indexing is supported") {
+		if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), "is not supported in callbacks") {
 			t.Fatalf("missing diagnostic at %s: %v", line, err)
 		}
 	}
@@ -1594,13 +1594,13 @@ func TestParseDeclarationsAcceptsVariadicUserHelper(t *testing.T) {
 
 func TestParseDeclarationsRejectsInvalidStaticDSL(t *testing.T) {
 	tests := []struct{ pattern, message string }{
-		{"./testdata/invalidintrange", "range is only supported for int values"},
+		{"./testdata/invalidintrange", "type uint is not supported in callbacks"},
 		{"./testdata/invalidvariadicescape", "variadic helper parameters cannot escape"},
 		{"./testdata/invalidcallablearray", "package callable arrays are immutable"},
 		{"./testdata/invalidpackagearray", "package static values are immutable in callbacks"},
 		{"./testdata/invalidcurrententityref", "is not a base of current archetype"},
 		{"./testdata/invalidarchetypeid", "is abstract and has no runtime ID"},
-		{"./testdata/invalidnilinterface", "static interface variant has no alternatives"},
+		{"./testdata/invalidnilinterface", "method called on an interface that is always nil"},
 		{"./testdata/invalidspreadfunction", "a function with several results cannot return"},
 	}
 	for _, test := range tests {
@@ -1622,7 +1622,7 @@ func TestParseDeclarationsRejectsRepeatedDefer(t *testing.T) {
 
 func TestParseDeclarationsRejectsUnsupportedBuiltin(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidunsupportedbuiltin")
-	if err == nil || !strings.Contains(err.Error(), "Go builtin complex is not supported") || !strings.Contains(err.Error(), "reachable path") || !strings.Contains(err.Error(), "Zero does not support compile-time-only type") || !strings.Contains(err.Error(), "Go builtin new does not support compile-time-only element type") || !strings.Contains(err.Error(), "cannot contain callback-local descriptors") {
+	if err == nil || !strings.Contains(err.Error(), "Go builtin complex is not supported") || !strings.Contains(err.Error(), "reachable path") || !strings.Contains(err.Error(), "Zero does not support compile-time-only type") || !strings.Contains(err.Error(), "Go builtin new does not support compile-time-only element type") || !strings.Contains(err.Error(), "cannot hold an interface, or a struct or array with pointers, interfaces or functions") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -1887,7 +1887,7 @@ func TestParseDeclarationsOtherModes(t *testing.T) {
 
 func TestFunctionFieldCallIsRejected(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionfield")
-	for _, message := range []string{"function stored in struct field F cannot be called", "call requires a statically finite callable target"} {
+	for _, message := range []string{"a function cannot be stored in struct field F", "a function cannot be stored in interface"} {
 		if err == nil || !strings.Contains(err.Error(), message) {
 			t.Fatalf("missing %q: %v", message, err)
 		}
@@ -1896,8 +1896,8 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 
 func TestUnsupportedFunctionAssignmentsAreRejected(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionassignment")
-	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 9 || !strings.Contains(err.Error(), "a pointer cannot point to") {
-		t.Fatalf("want 9 assignment errors and 1 pointer error, got: %v", err)
+	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 3 || strings.Count(err.Error(), "a statement that declares or assigns a function must have only one variable") != 3 || !strings.Contains(err.Error(), "a pointer cannot point to") {
+		t.Fatalf("want 3 single-target function errors, 3 multi-var function errors, and 1 pointer error, got: %v", err)
 	}
 }
 
