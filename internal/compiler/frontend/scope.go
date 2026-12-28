@@ -2030,7 +2030,7 @@ func (l *lowerer) nilInterfaceCall(call *ast.CallExpr) lowerValue {
 	if len(l.errs) == 0 {
 		l.errorAt(call, "method called on an interface that is always nil")
 	}
-	return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+	return l.placeholderValue(l.typeOf(call), call)
 }
 
 func scopeMultiFunctionAssignError() string {

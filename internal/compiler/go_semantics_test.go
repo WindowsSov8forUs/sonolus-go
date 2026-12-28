@@ -352,3 +352,31 @@ func TestValueMethodThroughPointer(t *testing.T) {
 		},
 	})
 }
+
+func TestGenericSubstitutions(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "generic_tuple_return_spread",
+			top:  "type Pair struct{ X, Y float64 }\nfunc swap[A, B any](a A, b B) (B, A) { return b, a }\nfunc combine(p Pair, k float64) float64 { return p.X*10 + p.Y + k }",
+			body: "n.Out = combine(swap(4.0, Pair{X: n.In, Y: 3}))",
+			in:   2,
+			want: 27,
+		},
+		{
+			name:    "generic_func_param_and_catalog_method_expr",
+			imports: sonolusImp,
+			top:     "func apply[A, B any](a A, f func(A) B) B {\n\tg := f\n\treturn g(a)\n}",
+			body:    "r := sonolus.Rect{T: n.In + 2, R: 6, B: 1, L: 2}\nq := apply(r, sonolus.Rect.ToQuad)\nn.Out = q.TR.X*10 + q.TR.Y",
+			in:      3,
+			want:    65,
+		},
+		{
+			name: "generic_type_param_interface_rebind",
+			top:  "type Val interface{ Get() float64 }\ntype Num float64\nfunc (v Num) Get() float64 { return float64(v) }\nfunc pickSecond[T any](a, b T) T {\n\tx := a\n\tx = b\n\treturn x\n}",
+			body: "r := pickSecond[Val](Num(1), Num(n.In+8))\nn.Out = r.Get()",
+			in:   5,
+			want: 13,
+		},
+	})
+}

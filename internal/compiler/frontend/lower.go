@@ -1670,7 +1670,7 @@ func (l *lowerer) prepareCallableMutability(frame *lowerFrame, body *ast.BlockSt
 					continue
 				}
 				object := frame.pkg.TypesInfo.ObjectOf(identifier)
-				if object != nil && isFunctionType(object.Type()) {
+				if object != nil && isFunctionType(l.resolveType(object.Type())) {
 					frame.mutableCallables[object] = true
 				}
 			}
@@ -2027,6 +2027,15 @@ func (l *lowerer) runtimeTypeOf(t types.Type) ir.Type {
 			element := build(array.Elem(), true)
 			return ir.Type{Name: value.String(), Slots: int(array.Len()) * element.Slots}
 		}
+		if tuple, ok := value.(*types.Tuple); ok {
+			result := ir.Type{Name: value.String()}
+			for item := range tuple.Variables() {
+				itemType := build(item.Type(), true)
+				result.Fields = append(result.Fields, ir.Field{Name: item.Name(), Offset: result.Slots, Type: itemType})
+				result.Slots += itemType.Slots
+			}
+			return result
+		}
 		if structure, ok := value.Underlying().(*types.Struct); ok && (l.containsEntityView(value) || l.containsAggregateDescriptor(value)) {
 			result := ir.Type{Name: value.String()}
 			for index := 0; index < structure.NumFields(); index++ {
@@ -2121,6 +2130,23 @@ func (l *lowerer) resolveType(t types.Type) types.Type {
 		}
 		if changed {
 			return types.NewStruct(fields, tags)
+		}
+	case *types.Tuple:
+		variables := make([]*types.Var, typed.Len())
+		changed := false
+		for index := range variables {
+			variable := typed.At(index)
+			variableType := l.resolveType(variable.Type())
+			variables[index] = types.NewVar(variable.Pos(), variable.Pkg(), variable.Name(), variableType)
+			changed = changed || !types.Identical(variableType, variable.Type())
+		}
+		if changed {
+			return types.NewTuple(variables...)
+		}
+	case *types.Signature:
+		parameters, results := l.resolveType(typed.Params()).(*types.Tuple), l.resolveType(typed.Results()).(*types.Tuple)
+		if parameters != typed.Params() || results != typed.Results() {
+			return types.NewSignatureType(nil, nil, nil, parameters, results, typed.Variadic())
 		}
 	}
 	return value
@@ -2259,6 +2285,12 @@ func containsType(t types.Type, matches func(types.Type) bool) bool {
 		switch underlying := value.Underlying().(type) {
 		case *types.Array:
 			return inspect(underlying.Elem(), visiting)
+		case *types.Tuple:
+			for item := range underlying.Variables() {
+				if inspect(item.Type(), visiting) {
+					return true
+				}
+			}
 		case *types.Struct:
 			for index := 0; index < underlying.NumFields(); index++ {
 				if inspect(underlying.Field(index).Type(), visiting) {
@@ -4149,10 +4181,10 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 			return lowerValue{}
 		}
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{expr}}
+		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{expr}}
 	case *ast.Ident:
 		if _, ok := l.pkg.TypesInfo.Uses[n].(*types.Nil); ok {
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), nilPointer: true}
+			return lowerValue{type_: l.typeOf(n), nilPointer: true}
 		}
 		obj := l.pkg.TypesInfo.ObjectOf(n)
 		if v, ok := l.lookup(obj); ok {
@@ -4198,7 +4230,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			pointer, ok := types.Unalias(v.type_).(*types.Pointer)
 			if !ok {
 				l.errorAt(n, "dereference operand is not a pointer")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			return l.attachLevelGlobalAggregate(l.loadPersistentPointer(v, pointer, n), n)
 		}
@@ -4206,7 +4238,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			pointer, ok := types.Unalias(v.type_).(*types.Pointer)
 			if !ok {
 				l.errorAt(n, "dereference operand is not a pointer")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			v.type_ = pointer.Elem()
 			return derefCurrentEntity(v)
@@ -4215,18 +4247,18 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			pointer, ok := types.Unalias(v.type_).(*types.Pointer)
 			if !ok {
 				l.errorAt(n, "dereference operand is not a pointer")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			return l.loadAggregatePointer(v, pointer, n)
 		}
 		if v.entity != nil {
 			l.errorAt(n, "EntityRef.Get views cannot be explicitly dereferenced")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		pointer, ok := types.Unalias(v.type_).(*types.Pointer)
 		if !ok {
 			l.errorAt(n, "dereference operand is not a pointer")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if v.nilPointer {
 			l.terminateRuntime(n, "nil pointer dereference")
@@ -4237,7 +4269,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		if len(v.places) != len(v.slots) {
 			l.errorAt(n, "pointer alias has %d places for %d slots", len(v.places), len(v.slots))
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		v.type_ = pointer.Elem()
 		return derefCurrentEntity(v)
@@ -4250,29 +4282,29 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		v := lowerOperand(n.X)
 		if v.entity != nil && upcast && len(v.slots) == 1 {
 			// &view.Base: a view of the same entity typed as its base
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: v.slots, entity: v.entity}
+			return lowerValue{type_: l.typeOf(n), slots: v.slots, entity: v.entity}
 		}
 		if v.entity != nil {
 			l.errorAt(n, "EntityRef.Get views cannot be addressed or used with unary operators")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if n.Op == token.AND {
 			if v.entityField {
 				l.errorAt(n, "EntityRef.Get fields cannot be addressed")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			if v.levelGlobal != nil {
 				handle := scalarValue(l.pure(resource.RuntimeFunctionAdd, n, v.levelGlobal.base, ir.Const{Value: 1}), types.Typ[types.Int])
-				return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), persistentPointer: &persistentPointerValue{
+				return lowerValue{type_: l.typeOf(n), persistentPointer: &persistentPointerValue{
 					handle: handle, storage: v.levelGlobal.storage, target: v.levelGlobal.declaration,
 					read: v.levelGlobal.read, write: v.levelGlobal.write,
 				}}
 			}
 			if v.pointerLoad != nil {
-				return l.addressPointerLoad(v.pointerLoad, l.pkg.TypesInfo.TypeOf(n), n)
+				return l.addressPointerLoad(v.pointerLoad, l.typeOf(n), n)
 			}
 			if v.aggregateLoad != nil {
-				return l.addressAggregatePointerLoad(v.aggregateLoad, l.pkg.TypesInfo.TypeOf(n), n)
+				return l.addressAggregatePointerLoad(v.aggregateLoad, l.typeOf(n), n)
 			}
 			v = l.materializeAddressableVar("address", v, n.X)
 			if v.places == nil && l.isZeroSizeType(v.type_) {
@@ -4280,11 +4312,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 			if len(v.places) != len(v.slots) || v.places == nil {
 				l.errorAt(n, "address operand is not representable as a DSL place")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			wasCurrentBase := (v.isCurrentEntity || v.isCurrentEntityBaseVal) && isArchetypeStruct(v.type_)
 			v = l.freezePointerValue(v, n)
-			v.type_ = l.pkg.TypesInfo.TypeOf(n)
+			v.type_ = l.typeOf(n)
 			v.isCurrentEntity = wasCurrentBase
 			v.isCurrentEntityBaseVal = false
 			return v
@@ -4302,7 +4334,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return lowerValue{type_: v.type_, slots: []ir.Expr{ir.RuntimeCall{Function: resource.RuntimeFunctionNot, Args: v.slots, Result: irTypeOf(v.type_), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}}}
 		default:
 			l.errorAt(n, "unsupported unary operation %s", n.Op)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 	case *ast.BinaryExpr:
 		if n.Op == token.LAND || n.Op == token.LOR {
@@ -4339,7 +4371,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		if (aCur && !b.nilPointer) || (bCur && !a.nilPointer) {
 			l.reportCurrentEntityError(n)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if n.Op == token.EQL || n.Op == token.NEQ {
 			var variant *interfaceValue
@@ -4353,7 +4385,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				if n.Op == token.NEQ {
 					equal = l.pure(resource.RuntimeFunctionNot, n, equal)
 				}
-				return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{equal}}
+				return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{equal}}
 			}
 		}
 		if (n.Op == token.EQL || n.Op == token.NEQ) && isStaticPointer(a) && isStaticPointer(b) {
@@ -4361,15 +4393,15 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
 			}
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{equal}}
+			return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{equal}}
 		}
 		if a.entity != nil && b.entity != nil && (n.Op == token.EQL || n.Op == token.NEQ) {
 			if a.entity.binding.declaration != b.entity.binding.declaration {
 				l.errorAt(n, "EntityRef.Get view comparison requires the same target archetype")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			op := binaryRuntime[n.Op]
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{ir.RuntimeCall{Function: op, Args: []ir.Expr{a.slots[0], b.slots[0]}, Result: irTypeOf(l.pkg.TypesInfo.TypeOf(n)), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}}}
+			return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{ir.RuntimeCall{Function: op, Args: []ir.Expr{a.slots[0], b.slots[0]}, Result: irTypeOf(l.typeOf(n)), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}}}
 		}
 		if (n.Op == token.EQL || n.Op == token.NEQ) && (a.entity != nil && b.nilPointer || b.entity != nil && a.nilPointer) {
 			view := a
@@ -4380,11 +4412,11 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
 			}
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{equal}}
+			return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{equal}}
 		}
 		if a.entity != nil || b.entity != nil {
 			l.errorAt(n, "EntityRef.Get views cannot be compared or used with binary operators")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if len(a.slots) == 1 && len(b.slots) == 1 {
 			left, leftConstant := a.slots[0].(ir.Const)
@@ -4400,12 +4432,12 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			equal, ok := l.valueEqual(ir.Const{Value: 1}, a, b, n)
 			if !ok {
 				l.errorAt(n, "unsupported comparison of %s", l.resolveType(a.type_))
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			if n.Op == token.NEQ {
 				equal = l.pure(resource.RuntimeFunctionNot, n, equal)
 			}
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{equal}}
+			return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{equal}}
 		}
 		op, ok := binaryRuntime[n.Op]
 		if !ok || len(a.slots) != 1 || len(b.slots) != 1 {
@@ -4488,7 +4520,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				}
 			}
 			if ids, exists := l.resourceIDs[field]; exists {
-				value := lowerValue{type_: l.pkg.TypesInfo.TypeOf(n)}
+				value := lowerValue{type_: l.typeOf(n)}
 				if named, length, ok := streamLeafType(field.Type()); ok {
 					value.stream = &streamValue{kind: typeID(named), valueSlots: irTypeOf(named.TypeArgs().At(0)).Slots, base: ir.Const{Value: float64(ids[0])}, width: len(ids), length: length}
 					if length == 1 {
@@ -4514,16 +4546,16 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 				}
 				return l.entityReferenceField(n, field, base)
 			}
-			value, ok := l.describedField(n, n.Sel.Name, base, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
+			value, ok := l.describedField(n, n.Sel.Name, base, sel.Index(), l.typeOf(n))
 			if !ok {
-				value = l.flatField(n, n.Sel.Name, value, sel.Index(), l.pkg.TypesInfo.TypeOf(n))
+				value = l.flatField(n, n.Sel.Name, value, sel.Index(), l.typeOf(n))
 			}
 			result := l.storedField(n, field, value)
 			result.isCurrentEntityBaseVal = (base.isCurrentEntity || base.isCurrentEntityBaseVal) && field.Embedded() && isArchetypeStruct(field.Type())
 			return result
 		}
 		l.errorAt(n, "unsupported selector %s", n.Sel.Name)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	case *ast.IndexExpr:
 		base, index := l.base(n.X), l.expr(n.Index)
 		if base.type_ == nil || index.type_ == nil {
@@ -4538,7 +4570,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		value := l.expr(n.X)
 		target := l.typeOf(n.Type)
 		if isInterfaceType(target) {
-			value = l.boxed(n.X, value, l.pkg.TypesInfo.TypeOf(n.X))
+			value = l.boxed(n.X, value, l.typeOf(n.X))
 		}
 		if value.interface_ != nil {
 			result, ok := l.interfaceAssertion(n, value, target, false, assertionUnchecked)
@@ -4554,7 +4586,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	case *ast.CallExpr:
 		return l.call(n)
 	}
-	return zeroValue(l.pkg.TypesInfo.TypeOf(expr))
+	return zeroValue(l.typeOf(expr))
 }
 
 // element selects an element of an array, a variadic parameter or a stream array.
@@ -5344,7 +5376,7 @@ func (l *lowerer) aggregateComposite(n *ast.CompositeLit, t types.Type) lowerVal
 func (l *lowerer) indexVariadic(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 	if len(index.slots) != 1 {
 		l.errorAt(n.Index, "variadic index must be scalar")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	elements := base.variadic.elements
 	if isFunctionType(base.variadic.element) {
@@ -5372,13 +5404,13 @@ func (l *lowerer) indexVariadic(n *ast.IndexExpr, base, index lowerValue) lowerV
 		i := int(constantIndex.Value)
 		if float64(i) != constantIndex.Value || i < 0 || i >= len(elements) {
 			l.errorAt(n.Index, "variadic index is out of bounds")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		return elements[i]
 	}
 	if len(elements) == 0 {
 		l.errorAt(n.Index, "cannot dynamically index an empty variadic parameter")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	index = l.materialize("variadic.index", index, n.Index)
 	inBounds := l.pure(resource.RuntimeFunctionAnd, n,
@@ -5409,7 +5441,7 @@ func (l *lowerer) indexVariadic(n *ast.IndexExpr, base, index lowerValue) lowerV
 
 // functionIsNil lowers the comparison of function with nil.
 func (l *lowerer) functionIsNil(n *ast.BinaryExpr, function ast.Expr) lowerValue {
-	resultType := l.pkg.TypesInfo.TypeOf(n)
+	resultType := l.typeOf(n)
 	callable, ok := l.staticCallable(function)
 	if !ok {
 		l.errorAt(function, "comparison with nil requires a statically known function")
@@ -5451,16 +5483,16 @@ func (l *lowerer) shortCircuit(n *ast.BinaryExpr) lowerValue {
 			if left {
 				value = 1
 			}
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{ir.Const{Value: value}}}
+			return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{ir.Const{Value: value}}}
 		}
 		return l.expr(n.Y)
 	}
 	start := l.here()
-	result := l.alloc("shortcircuit", l.pkg.TypesInfo.TypeOf(n))
+	result := l.alloc("shortcircuit", l.typeOf(n))
 	places := collectReturnPlaces(result)
 	left := l.materialize("shortcircuit.left", l.expr(n.X), n.X)
 	if !l.scalarCondition(n.X, left) {
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	rightBlock, shortBlock, merge := l.newBlock(), l.newBlock(), l.newBlock()
 	if n.Op == token.LAND {
@@ -5475,7 +5507,7 @@ func (l *lowerer) shortCircuit(n *ast.BinaryExpr) lowerValue {
 	var right lowerValue
 	l.dynamic(func() { right = l.expr(n.Y) })
 	if !l.scalarCondition(n.Y, right) {
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	l.store(result, right, n.Y)
 	l.jumpExit(merge, false, start, places)
@@ -5558,7 +5590,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 	if callable, ok := l.lookupCallable(object); ok {
 		return callable, true
 	}
-	if variable, ok := object.(*types.Var); ok && variable.Pkg() != nil && isFunctionType(variable.Type()) {
+	if variable, ok := object.(*types.Var); ok && variable.Pkg() != nil && isFunctionType(l.resolveType(variable.Type())) {
 		owner := l.packages[variable.Pkg()]
 		if owner == nil {
 			return nil, false
@@ -5589,7 +5621,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 			for index, argument := range args {
 				if argument.callable != nil {
 					l.errorAt(call, "intrinsic function value does not accept callable arguments")
-					return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+					return zeroValue(l.typeOf(call))
 				}
 				values[index] = argument.value
 			}
@@ -5603,15 +5635,15 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *
 	return &staticCallable{identity: symbol.Key(), receiver: bound, intrinsic: func(call *ast.CallExpr, receiver *callArgument, args []callArgument) lowerValue {
 		if symbol.Internal {
 			l.errorAt(call, "Sonolus API %s is not part of the public callback catalog", symbol.Key())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+			return zeroValue(l.typeOf(call))
 		}
 		if !catalog.AllowsMode(symbol, string(l.mode)) {
 			l.errorAt(call, "Sonolus API %s is not available in %s mode", symbol.Key(), l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+			return zeroValue(l.typeOf(call))
 		}
 		if !catalog.AllowsPhase(symbol, l.phase) {
 			l.errorAt(call, "Sonolus API %s cannot write during %s callback", symbol.Key(), l.phase)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+			return zeroValue(l.typeOf(call))
 		}
 		var actualReceiver *lowerValue
 		if receiver != nil {
@@ -5619,7 +5651,7 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *
 		} else if symbol.Receiver != "" {
 			if len(args) == 0 || args[0].callable != nil {
 				l.errorAt(call, "Sonolus method expression %s requires an explicit receiver", symbol.Key())
-				return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+				return zeroValue(l.typeOf(call))
 			}
 			value := args[0].value
 			actualReceiver = &value
@@ -5638,7 +5670,7 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *
 			case "sonolus.VarArray.IndexMinFunc", "sonolus.VarArray.IndexMaxFunc", "sonolus.VarArray.MinFunc", "sonolus.VarArray.MaxFunc":
 				if len(args) != 1 || args[0].callable == nil {
 					l.errorAt(call, "VarArray.%s method value requires one static comparator", symbol.Name)
-					return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+					return zeroValue(l.typeOf(call))
 				}
 				return l.dispatchContainerValue(call, *actualReceiver, func(alternative lowerValue) lowerValue {
 					return l.settleValue(call, func() lowerValue { return l.extremeContainerValue(call, alternative, args[0].callable, symbol.Name) })
@@ -5660,7 +5692,7 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *
 		for _, argument := range args {
 			if argument.callable != nil {
 				l.errorAt(call, "Sonolus API %s does not accept a callable argument through this method value", symbol.Key())
-				return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+				return zeroValue(l.typeOf(call))
 			}
 			values = append(values, argument.value)
 		}
@@ -5673,7 +5705,7 @@ func (l *lowerer) spreadCall(call *ast.CallExpr) ([]lowerValue, bool) {
 	if len(call.Args) != 1 {
 		return nil, false
 	}
-	if _, ok := types.Unalias(l.pkg.TypesInfo.TypeOf(call.Args[0])).(*types.Tuple); !ok {
+	if _, ok := types.Unalias(l.typeOf(call.Args[0])).(*types.Tuple); !ok {
 		return nil, false
 	}
 	return l.splitMultiValue(l.expr(call.Args[0]), call.Args[0]), true
@@ -5713,7 +5745,7 @@ func (l *lowerer) splitMultiValue(combined lowerValue, node ast.Node) []lowerVal
 func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument) []callArgument {
 	args := append([]callArgument(nil), receiver...)
 	if values, ok := l.spreadCall(call); ok {
-		results, _ := types.Unalias(l.pkg.TypesInfo.TypeOf(call.Args[0])).(*types.Tuple)
+		results, _ := types.Unalias(l.typeOf(call.Args[0])).(*types.Tuple)
 		for index, value := range values {
 			if results != nil && isFunctionType(results.At(index).Type()) {
 				if value.callable == nil {
@@ -5737,7 +5769,7 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 			args = append(args, callArgument{value: value})
 			continue
 		}
-		if isFunctionType(l.pkg.TypesInfo.TypeOf(argument)) || l.pkg.TypesInfo.Types[argument].IsNil() && isFunctionType(l.parameterType(call, i)) {
+		if isFunctionType(l.typeOf(argument)) || l.pkg.TypesInfo.Types[argument].IsNil() && isFunctionType(l.parameterType(call, i)) {
 			callable, ok := l.staticCallable(argument)
 			if !ok {
 				l.errorAt(argument, "function argument must have one statically known callable target")
@@ -5899,19 +5931,19 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 	}
 	fn := calledFunc(l.pkg, n)
 	if fn == nil {
-		if isFunctionType(l.pkg.TypesInfo.TypeOf(n.Fun)) {
+		if isFunctionType(l.typeOf(n.Fun)) {
 			if field, ok := calledObject(l.pkg, n.Fun).(*types.Var); ok && field.IsField() {
 				l.errorAt(n, "%s", scopeFunctionStorageError("struct field "+field.Name()))
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			_ = l.expr(n.Fun)
 			if len(l.errs) == 0 {
 				l.errorAt(n, "call requires a statically finite callable target")
 			}
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		l.errorAt(n, "callback call target must be a statically declared function")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	var devirtualizedReceiver *lowerValue
 	if selector, ok := n.Fun.(*ast.SelectorExpr); ok {
@@ -5940,15 +5972,15 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 	if symbol, ok := catalog.LookupObject(fn); ok {
 		if symbol.Internal {
 			l.errorAt(n, "Sonolus API %s is not part of the public callback catalog", symbol.Key())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if !catalog.AllowsMode(symbol, string(l.mode)) {
 			l.errorAt(n, "Sonolus API %s is not available in %s mode", symbol.Key(), l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if !catalog.AllowsPhase(symbol, l.phase) {
 			l.errorAt(n, "Sonolus API %s cannot write during %s callback", symbol.Key(), l.phase)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if symbol.Key() == "sonolus.Ease" {
 			return l.easeCall(n)
@@ -6085,7 +6117,7 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 	if !catalogFunction && !intrinsicFunction {
 		if fn.Pkg() != nil && (fn.Pkg().Path() == "math" || fn.Pkg().Path() == "math/rand") {
 			l.errorAt(n, "standard library symbol %s is not a Sonolus intrinsic", fn.FullName())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		receiver := make([]callArgument, 0, 1)
 		if sel, ok := n.Fun.(*ast.SelectorExpr); ok && l.pkg.TypesInfo.Selections[sel] != nil && !l.isFacadeReceiver(sel.X) {
@@ -6131,12 +6163,12 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			return scalarValue(l.pure(resource.RuntimeFunctionMultiply, n,
 				l.pure(resource.RuntimeFunctionSign, n, value),
 				magnitude,
-			), l.pkg.TypesInfo.TypeOf(n))
+			), l.typeOf(n))
 		}
 		if symbol.Package == "math/rand" && symbol.Name == "Intn" && len(args) == 1 && len(args[0].slots) == 1 {
 			if value, ok := args[0].slots[0].(ir.Const); ok && value.Value <= 0 {
 				l.errorAt(n.Args[0], "rand.Intn constant bound must be positive")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			} else if !ok {
 				l.guardWith(n,
 					l.pure(resource.RuntimeFunctionGreater, n, args[0].slots[0], ir.Const{}),
@@ -6150,7 +6182,7 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 		simulation, known := catalog.LookupRuntimeSimulation(symbol.Runtime)
 		return l.runtimeCall(n, symbol.Runtime, known && simulation.Effect == catalog.EffectPure, symbol.Prefix, args, symbol.Suffix...)
 	}
-	return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+	return zeroValue(l.typeOf(n))
 }
 
 func (l *lowerer) lowerCatalogRecipe(n *ast.CallExpr, symbol *catalog.Symbol, args []lowerValue) lowerValue {
@@ -6159,13 +6191,13 @@ func (l *lowerer) lowerCatalogRecipe(n *ast.CallExpr, symbol *catalog.Symbol, ar
 		for _, arg := range args {
 			if arg.entity != nil {
 				l.errorAt(n, "EntityRef.Get views can only be passed to inlined user helpers or local catalog containers")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 		}
 	}
 	if !supportsRecipe(recipe) {
 		l.errorAt(n, "Sonolus API %s references unimplemented %s recipe %q", symbol.Key(), recipe.Kind, recipe.Operation)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	switch recipe.Kind {
 	case catalog.RecipeAggregate:
@@ -6180,7 +6212,7 @@ func (l *lowerer) lowerCatalogRecipe(n *ast.CallExpr, symbol *catalog.Symbol, ar
 		return l.runtimeCall(n, recipe.Runtime, symbol.Effect == catalog.EffectPure, recipe.Prefix, args)
 	default:
 		l.errorAt(n, "Sonolus API %s cannot be lowered in callbacks: %s", symbol.Key(), recipe.Reason)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 }
 
@@ -6189,7 +6221,7 @@ func (l *lowerer) callConcreteMethod(call *ast.CallExpr, method *types.Func, val
 	concrete, receiver := l.concreteMethod(call, method, value)
 	if concrete == nil {
 		l.errorAt(call, "concrete type %s does not implement interface method %s", value.type_, method.Name())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return zeroValue(l.typeOf(call))
 	}
 	if receiver.interface_ == nil {
 		return l.inlineCallArguments(call, concrete, append([]callArgument{{value: receiver}}, args...))
@@ -6198,7 +6230,7 @@ func (l *lowerer) callConcreteMethod(call *ast.CallExpr, method *types.Func, val
 	key := [2]string{value.type_.String(), method.Name()}
 	if l.callStack[key] {
 		l.errorAt(call, "recursive call to %s through an interface embedded in %s is not supported", method.Name(), value.type_)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return zeroValue(l.typeOf(call))
 	}
 	failed := len(l.errs)
 	l.callStack[key] = true
@@ -6212,12 +6244,12 @@ func (l *lowerer) callConcreteMethod(call *ast.CallExpr, method *types.Func, val
 func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *types.Func, value lowerValue, args []callArgument) lowerValue {
 	variant := value.interface_
 	if value.poisoned || (variant != nil && variant.poisoned) {
-		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+		return l.placeholderValue(l.typeOf(call), call)
 	}
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
 		return l.nilInterfaceCall(call)
 	}
-	resultType := l.pkg.TypesInfo.TypeOf(call)
+	resultType := l.typeOf(call)
 	var result lowerValue
 	if resultType != nil {
 		result = l.newDescriptorCell("interface.call.result", resultType, call)
@@ -6580,35 +6612,35 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 	if builtin.Name() == "new" {
 		if len(n.Args) != 1 {
 			l.errorAt(n, "Go builtin new requires one type argument")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		pointer, ok := types.Unalias(l.typeOf(n)).(*types.Pointer)
 		if !ok {
 			l.errorAt(n, "Go builtin new result is not a pointer")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		element := pointer.Elem()
 		if l.containsAggregateDescriptor(element) {
 			value := l.newAggregateVarCell("new.aggregate", element, n)
-			value.type_ = l.pkg.TypesInfo.TypeOf(n)
+			value.type_ = l.typeOf(n)
 			return value
 		}
 		if isPointerType(element) || isFunctionType(element) || isInterfaceType(element) || isContainerType(element) || l.isCompileTimeOnlyValueType(element) || l.containsEntityView(element) || containsResourceHandle(element) != "" {
 			l.errorAt(n, "Go builtin new does not support compile-time-only element type %s", element)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		value := l.allocVarZeroed("new", element, n)
 		if len(value.places) == 0 {
 			l.errorAt(n, "Go builtin new requires a non-empty runtime layout")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
-		value.type_ = l.pkg.TypesInfo.TypeOf(n)
+		value.type_ = l.typeOf(n)
 		return l.freezePointerValue(value, n)
 	}
 	if builtin.Name() == "min" || builtin.Name() == "max" {
 		if len(n.Args) == 0 {
 			l.errorAt(n, "Go builtin %s requires at least one argument", builtin.Name())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		arguments, spread := l.spreadCall(n)
 		if !spread {
@@ -6620,7 +6652,7 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 		for _, value := range arguments {
 			if len(value.slots) != 1 {
 				l.errorAt(n, "Go builtin %s only supports scalar numeric arguments", builtin.Name())
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			values = append(values, value.slots[0])
 		}
@@ -6628,18 +6660,18 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 		if builtin.Name() == "max" {
 			function = resource.RuntimeFunctionMax
 		}
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{l.pure(function, n, values...)}}
+		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{l.pure(function, n, values...)}}
 	}
 	if builtin.Name() != "len" && builtin.Name() != "cap" {
 		l.errorAt(n, "Go builtin %s is not supported by the frozen callback subset", builtin.Name())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	if len(n.Args) != 1 {
 		l.errorAt(n, "Go builtin %s requires one argument", builtin.Name())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	value := l.expr(n.Args[0])
-	result := lowerValue{type_: l.pkg.TypesInfo.TypeOf(n)}
+	result := lowerValue{type_: l.typeOf(n)}
 	if value.variadic != nil {
 		result.slots = []ir.Expr{ir.Const{Value: float64(len(value.variadic.elements))}}
 		return result
@@ -6663,7 +6695,7 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 		})
 	}
 	l.errorAt(n, "Go builtin %s is only supported for fixed arrays, pointers to fixed arrays, and catalog containers", builtin.Name())
-	return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+	return zeroValue(l.typeOf(n))
 }
 
 func (l *lowerer) materialize(name string, value lowerValue, node ast.Node) lowerValue {
@@ -6838,11 +6870,11 @@ func (l *lowerer) markEntityBaseUse(expression ast.Expr) bool {
 func (l *lowerer) entityViewBase(n *ast.SelectorExpr, view lowerValue, base archetypeBinding) lowerValue {
 	if !l.entityBaseUses[n] {
 		l.errorAt(n, "embedded archetype base %s of an EntityRef.Get view must be addressed (&view.%s) or have a field selected", base.declaration.Name, n.Sel.Name)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	if len(view.slots) != 1 {
 		l.errorAt(n, "EntityRef.Get view requires exactly one entity index slot")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	inMRO := false
 	for _, member := range view.entity.binding.declaration.MRO {
@@ -6850,9 +6882,9 @@ func (l *lowerer) entityViewBase(n *ast.SelectorExpr, view lowerValue, base arch
 	}
 	if !inMRO {
 		l.errorAt(n, "archetype %s does not inherit %s", view.entity.binding.declaration.Name, base.declaration.Name)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
-	return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: view.slots, entity: &entityReferenceValue{binding: base}}
+	return lowerValue{type_: l.typeOf(n), slots: view.slots, entity: &entityReferenceValue{binding: base}}
 }
 
 func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, reference lowerValue) lowerValue {
@@ -6925,7 +6957,7 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 func (l *lowerer) easeCall(n *ast.CallExpr) lowerValue {
 	if len(n.Args) != 3 {
 		l.errorAt(n, "Ease requires direction, curve, and value")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	constantString := func(expr ast.Expr) (string, bool) {
 		value := l.pkg.TypesInfo.Types[expr].Value
@@ -6938,7 +6970,7 @@ func (l *lowerer) easeCall(n *ast.CallExpr) lowerValue {
 	curve, okCurve := constantString(n.Args[1])
 	if !okDirection || !okCurve {
 		l.errorAt(n, "Ease direction and curve must be compile-time constants")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	name := "Ease" + direction + curve
 	var runtime resource.RuntimeFunction
@@ -6950,7 +6982,7 @@ func (l *lowerer) easeCall(n *ast.CallExpr) lowerValue {
 	}
 	if runtime == "" {
 		l.errorAt(n, "unsupported Ease combination %s/%s", direction, curve)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	value := l.expr(n.Args[2])
 	return l.runtimeCall(n, runtime, true, nil, []lowerValue{value})
@@ -7011,14 +7043,14 @@ func (l *lowerer) memoryCall(n *ast.CallExpr, recipe catalog.Recipe, args []lowe
 	if recipe.IndexArg >= 0 {
 		if recipe.IndexArg >= len(args) || len(args[recipe.IndexArg].slots) != 1 {
 			l.errorAt(n, "memory recipe requires a scalar index argument")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		index = args[recipe.IndexArg].slots[0]
 		if recipe.JudgmentIndex {
 			if judgment, ok := index.(ir.Const); ok {
 				if judgment.Value < 1 || judgment.Value > 3 || judgment.Value != math.Trunc(judgment.Value) {
 					l.errorAt(n, "judgment must be JudgmentPerfect, JudgmentGreat or JudgmentGood, got %v", judgment.Value)
-					return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+					return zeroValue(l.typeOf(n))
 				}
 				index = ir.Const{Value: judgment.Value - 1}
 			} else {
@@ -7248,13 +7280,13 @@ func (l *lowerer) dispatchContainerValue(call *ast.CallExpr, receiver lowerValue
 	}
 	variant := receiver.containerVariant
 	if receiver.poisoned || (variant != nil && variant.poisoned) {
-		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+		return l.placeholderValue(l.typeOf(call), call)
 	}
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
 		l.errorAt(call, "finite container variant has no alternatives")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return zeroValue(l.typeOf(call))
 	}
-	resultType := l.pkg.TypesInfo.TypeOf(call)
+	resultType := l.typeOf(call)
 	if isFunctionType(resultType) {
 		alternatives := make([]*staticCallable, len(variant.alternatives))
 		for index, alternative := range variant.alternatives {
@@ -7405,11 +7437,11 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	}
 	switch operation {
 	case "varArray.len", "arrayMap.len", "arraySet.len":
-		return scalar(size, l.pkg.TypesInfo.TypeOf(n))
+		return scalar(size, l.typeOf(n))
 	case "varArray.capacity", "arrayMap.capacity", "arraySet.capacity":
-		return scalar(ir.Const{Value: float64(c.capacity)}, l.pkg.TypesInfo.TypeOf(n))
+		return scalar(ir.Const{Value: float64(c.capacity)}, l.typeOf(n))
 	case "varArray.isFull", "arrayMap.isFull", "arraySet.isFull":
-		return scalar(l.pure(resource.RuntimeFunctionEqual, n, size, ir.Const{Value: float64(c.capacity)}), l.pkg.TypesInfo.TypeOf(n))
+		return scalar(l.pure(resource.RuntimeFunctionEqual, n, size, ir.Const{Value: float64(c.capacity)}), l.typeOf(n))
 	case "varArray.get", "varArray.getUnchecked":
 		if len(args) == 2 {
 			if operation == "varArray.get" {
@@ -7542,19 +7574,19 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		l.setCurrent(exit)
 		return lowerValue{}
 	case "varArray.values":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}}}}
 	case "varArray.valuesReversed":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}, desc: true}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}, desc: true}}}
 	case "varArray.items":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}, index: true}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}, index: true}}}
 	case "arrayMap.keys":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.key}}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.key}}}}
 	case "arrayMap.values":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{c.keySize}, types: []types.Type{c.element}}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{c.keySize}, types: []types.Type{c.element}}}}
 	case "arrayMap.items":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0, c.keySize}, types: []types.Type{c.key, c.element}}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0, c.keySize}, types: []types.Type{c.key, c.element}}}}
 	case "arraySet.values":
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}}}}
+		return lowerValue{type_: l.typeOf(n), callable: &staticCallable{iterator: &containerIterator{receiver: receiver, offsets: []int{0}, types: []types.Type{c.element}}}}
 	case "varArray.clear", "arrayMap.clear", "arraySet.clear":
 		l.store(lowerValue{type_: types.Typ[types.Int], slots: []ir.Expr{size}, places: receiver.places[:1]}, scalar(ir.Const{}, types.Typ[types.Int]), n)
 		return lowerValue{}
@@ -7577,7 +7609,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 	case "arrayMap.getOK", "arrayMap.pop":
 		if len(args) == 2 {
 			index, found := l.containerFind(n, receiver, args[1], 0, c.keySize)
-			result := l.allocZeroed("map.lookup", l.pkg.TypesInfo.TypeOf(n), n)
+			result := l.allocZeroed("map.lookup", l.typeOf(n), n)
 			present, done := l.newBlock(), l.newBlock()
 			_ = l.builder.Branch(found.slots[0], present, done)
 			l.setCurrent(present)
@@ -7666,7 +7698,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 		}
 	}
 	l.errorAt(n, "internal catalog inconsistency: container recipe %s has no lowering for receiver %s with %d arguments", operation, c.kind, len(args)-1)
-	return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+	return zeroValue(l.typeOf(n))
 }
 
 func (l *lowerer) sortContainerCall(n *ast.CallExpr, fn *types.Func) lowerValue {
@@ -7742,18 +7774,18 @@ func (l *lowerer) sortContainerValue(n *ast.CallExpr, receiver lowerValue, compa
 func (l *lowerer) extremeContainerCall(n *ast.CallExpr, fn *types.Func, operation string) lowerValue {
 	if len(n.Args) != 1 {
 		l.errorAt(n, "VarArray.%s requires one comparator", operation)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	selector, ok := n.Fun.(*ast.SelectorExpr)
 	if !ok {
 		l.errorAt(n, "VarArray.%s requires a method receiver", operation)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	receiver := l.callReceiver(selector, fn)
 	comparator, ok := l.staticCallable(n.Args[0])
 	if !ok {
 		l.errorAt(n.Args[0], "VarArray.%s comparator must be statically callable", operation)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	return l.dispatchContainerValue(n, receiver, func(alternative lowerValue) lowerValue {
 		return l.settleValue(n, func() lowerValue { return l.extremeContainerValue(n, alternative, comparator, operation) })
@@ -7763,7 +7795,7 @@ func (l *lowerer) extremeContainerCall(n *ast.CallExpr, fn *types.Func, operatio
 func (l *lowerer) extremeContainerValue(n *ast.CallExpr, receiver lowerValue, comparator *staticCallable, operation string) lowerValue {
 	if receiver.container == nil || receiver.container.kind != "VarArray" {
 		l.errorAt(n, "VarArray.%s receiver has no container backing", operation)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	wantsIndex := strings.HasPrefix(operation, "Index")
 	wantsMax := strings.Contains(operation, "Max")
@@ -7798,7 +7830,7 @@ func (l *lowerer) extremeContainerValue(n *ast.CallExpr, receiver lowerValue, co
 		l.errorAt(n, "VarArray.%s comparator must return bool", operation)
 		l.jump(exit)
 		l.setCurrent(exit)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	_ = l.builder.Branch(less.slots[0], update, advance)
 	l.setCurrent(update)
@@ -7821,30 +7853,30 @@ func (l *lowerer) sortLinkedEntitiesCall(n *ast.CallExpr, doubly bool) lowerValu
 	}
 	if len(n.Args) != expected {
 		l.errorAt(n, "linked entity sort requires %d arguments", expected)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	head := l.materialize("linked.head", l.expr(n.Args[0]), n.Args[0])
 	if len(head.slots) != 1 {
 		l.errorAt(n.Args[0], "linked entity sort head must be a one-slot EntityRef")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	named, ok := namedType(head.type_)
 	if !ok || typeID(named) != rootID("EntityRef") || named.TypeArgs().Len() != 1 {
 		l.errorAt(n.Args[0], "linked entity sort head must be EntityRef[T]")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	element := named.TypeArgs().At(0)
 	binding, exists := l.archetype(element)
 	if !exists {
 		l.errorAt(n.Args[0], "linked entity sort target %s is not an archetype declared in %s mode", element, l.mode)
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	callables := make([]*staticCallable, expected-1)
 	for index := 1; index < expected; index++ {
 		callable, callableOK := l.staticCallable(n.Args[index])
 		if !callableOK {
 			l.errorAt(n.Args[index], "linked entity sort accessor must be statically callable")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		callables[index-1] = callable
 	}
@@ -8197,7 +8229,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 	if strings.HasPrefix(operation, "stream.") {
 		if len(args) == 0 || len(args[0].slots) == 0 {
 			l.errorAt(n, "%s requires a stream receiver", operation)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		receiver := args[0]
 		iteratorKind := ""
@@ -8221,11 +8253,11 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			if !frame {
 				start = args[1].slots[0]
 			}
-			return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), callable: &staticCallable{streamIter: &streamIterator{receiver: receiver, kind: iteratorKind, start: start, desc: descending, frame: frame}}}
+			return lowerValue{type_: l.typeOf(n), callable: &staticCallable{streamIter: &streamIterator{receiver: receiver, kind: iteratorKind, start: start, desc: descending, frame: frame}}}
 		}
 		if len(args) < 2 || len(args[1].slots) != 1 {
 			l.errorAt(n, "%s requires a stream receiver and key", operation)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		key := args[1].slots[0]
 		if operation == "stream.set" {
@@ -8245,19 +8277,19 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		}
 		if l.mode != mode.ModeWatch {
 			l.errorAt(n, "stream queries are only available in watch mode")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		switch operation {
 		case "stream.has":
 			return scalarValue(l.streamHas(n, receiver, key), types.Typ[types.Bool])
 		case "stream.previousKey", "stream.nextKey":
-			return scalarValue(l.streamKey(n, receiver, key, operation == "stream.nextKey"), l.pkg.TypesInfo.TypeOf(n))
+			return scalarValue(l.streamKey(n, receiver, key, operation == "stream.nextKey"), l.typeOf(n))
 		case "stream.get":
-			return l.streamValueAt(n, receiver, key, l.pkg.TypesInfo.TypeOf(n))
+			return l.streamValueAt(n, receiver, key, l.typeOf(n))
 		case "stream.previousKeyOrDefault", "stream.nextKeyOrDefault":
 			if len(args) != 3 || len(args[2].slots) != 1 {
 				l.errorAt(n, "%s requires key and fallback", operation)
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
 			next := strings.Contains(operation, "next")
 			candidate := l.streamKey(n, receiver, key, next)
@@ -8265,7 +8297,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			if next {
 				comparison = l.pure(resource.RuntimeFunctionGreater, n, candidate, key)
 			}
-			return scalarValue(l.pure(resource.RuntimeFunctionIf, n, comparison, candidate, args[2].slots[0]), l.pkg.TypesInfo.TypeOf(n))
+			return scalarValue(l.pure(resource.RuntimeFunctionIf, n, comparison, candidate, args[2].slots[0]), l.typeOf(n))
 		case "stream.hasPreviousKey", "stream.hasNextKey":
 			next := strings.Contains(operation, "Next")
 			candidate := l.streamKey(n, receiver, key, next)
@@ -8277,20 +8309,20 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		case "stream.previousKeyInclusive", "stream.nextKeyInclusive":
 			next := strings.Contains(operation, "next")
 			candidate := l.streamKey(n, receiver, key, next)
-			return scalarValue(l.pure(resource.RuntimeFunctionIf, n, l.streamHas(n, receiver, key), key, candidate), l.pkg.TypesInfo.TypeOf(n))
+			return scalarValue(l.pure(resource.RuntimeFunctionIf, n, l.streamHas(n, receiver, key), key, candidate), l.typeOf(n))
 		case "stream.getPrevious", "stream.getNext", "stream.getPreviousInclusive", "stream.getNextInclusive":
 			next := strings.Contains(operation, "Next")
 			candidate := l.streamKey(n, receiver, key, next)
 			if strings.HasSuffix(operation, "Inclusive") {
 				candidate = l.pure(resource.RuntimeFunctionIf, n, l.streamHas(n, receiver, key), key, candidate)
 			}
-			return l.streamValueAt(n, receiver, candidate, l.pkg.TypesInfo.TypeOf(n))
+			return l.streamValueAt(n, receiver, candidate, l.typeOf(n))
 		}
 	}
 	if strings.HasPrefix(operation, "streamData.") {
 		if len(args) == 0 || len(args[0].slots) != 1 {
 			l.errorAt(n, "%s requires a StreamData receiver", operation)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		id := args[0].slots[0]
 		switch operation {
@@ -8316,9 +8348,9 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		case "streamData.get":
 			if l.mode != mode.ModeWatch {
 				l.errorAt(n, "StreamData reads are only available in watch mode")
-				return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+				return zeroValue(l.typeOf(n))
 			}
-			result := zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			result := zeroValue(l.typeOf(n))
 			for index := range result.slots {
 				result.slots[index] = l.builder.RuntimeCall(resource.RuntimeFunctionStreamGetValue, []ir.Expr{id, ir.Const{Value: float64(index)}}, ir.Type{Name: "stream.data", Slots: 1}, false, sourcePos(l.pkg, n.Pos()))
 			}
@@ -8328,56 +8360,56 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 	if operation == "archetype.id" {
 		if len(args) != 0 {
 			l.errorAt(n, "ArchetypeID does not accept runtime arguments")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
 		binding, exists := l.archetype(target)
 		if !ok || !exists {
 			l.errorAt(n, "ArchetypeID target %s is not an archetype declared in %s mode", target, l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if binding.id < 0 || binding.declaration.Abstract {
 			l.errorAt(n, "ArchetypeID target %s is abstract and has no runtime ID", target)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
-		return scalarValue(ir.Const{Value: float64(binding.id)}, l.pkg.TypesInfo.TypeOf(n))
+		return scalarValue(ir.Const{Value: float64(binding.id)}, l.typeOf(n))
 	}
 	if operation == "archetype.key" {
 		if len(args) != 0 {
 			l.errorAt(n, "ArchetypeKey does not accept runtime arguments")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
 		binding, exists := l.archetype(target)
 		if !ok || !exists {
 			l.errorAt(n, "ArchetypeKey target %s is not an archetype declared in %s mode", target, l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if binding.declaration.Abstract {
 			l.errorAt(n, "ArchetypeKey target %s is abstract and has no single runtime key", target)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		key := -1.0
 		if binding.declaration.HasKey {
 			key = binding.declaration.Key
 		}
-		return scalarValue(ir.Const{Value: key}, l.pkg.TypesInfo.TypeOf(n))
+		return scalarValue(ir.Const{Value: key}, l.typeOf(n))
 	}
 	if operation == "entity.currentRef" {
 		if len(args) != 0 {
 			l.errorAt(n, "CurrentEntityRef does not accept runtime arguments")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if l.currentArchetype == nil {
 			l.errorAt(n, "CurrentEntityRef is only available in archetype callbacks")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
 		binding, exists := l.archetype(target)
 		anyTarget := typeID(target) == rootID("AnyArchetype")
 		if !ok || (!exists && !anyTarget) {
 			l.errorAt(n, "CurrentEntityRef target %s is not an archetype declared in %s mode", target, l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		assignable := anyTarget
 		if exists {
@@ -8390,22 +8422,22 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		}
 		if !assignable {
 			l.errorAt(n, "CurrentEntityRef target %s is not a base of current archetype %s", target, l.currentArchetype.Name)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		place := l.memory("CurrentEntityInfo", ir.Const{}, 0, 0, true, false, n)
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{ir.Load{Place: place}}}
+		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{ir.Load{Place: place}}}
 	}
 	if operation == "entityRef.as" {
 		if len(args) != 1 || len(args[0].slots) != 1 {
 			l.errorAt(n, "EntityRefAs requires a one-slot entity reference")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{args[0].slots[0]}}
+		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{args[0].slots[0]}}
 	}
 	if operation == "entityRef.key" {
 		if len(args) != 1 || len(args[0].slots) != 1 {
 			l.errorAt(n, "EntityRef.Key requires a one-slot entity reference")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		stride := 3
 		if l.mode == mode.ModePreview {
@@ -8425,19 +8457,19 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			matches := l.pure(resource.RuntimeFunctionEqual, n, actual, ir.Const{Value: float64(candidate.id)})
 			key = l.pure(resource.RuntimeFunctionIf, n, matches, ir.Const{Value: candidate.declaration.Key}, key)
 		}
-		return lowerValue{type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{key}}
+		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{key}}
 	}
 	if operation == "entityRef.matches" {
 		if len(args) != 2 || len(args[0].slots) != 1 || len(args[1].slots) != 1 {
 			l.errorAt(n, "EntityRefMatches requires an entity reference and strict flag")
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		target, ok := l.callTypeArgument(n, 0)
 		binding, exists := l.archetype(target)
 		anyTarget := typeID(target) == rootID("AnyArchetype")
 		if !ok || (!exists && !anyTarget) {
 			l.errorAt(n, "EntityRefMatches target %s is not an archetype declared in %s mode", target, l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		stride := 3
 		if l.mode == mode.ModePreview {
@@ -8479,7 +8511,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 	if operation == "entityRef.get" || operation == "entityRef.getUnchecked" || operation == "entityRef.getAs" {
 		if len(args) != 1 || len(args[0].slots) != 1 {
 			l.errorAt(n, "%s requires a one-slot entity reference", operation)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		target := l.typeOf(n)
 		if pointer, ok := types.Unalias(target).(*types.Pointer); ok {
@@ -8488,7 +8520,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		binding, exists := l.archetype(target)
 		if !exists {
 			l.errorAt(n, "%s target %s is not an archetype declared in %s mode", operation, target, l.mode)
-			return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+			return zeroValue(l.typeOf(n))
 		}
 		if operation != "entityRef.getUnchecked" {
 			stride := 3
@@ -8518,7 +8550,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			l.guardWith(n, valid, "EntityRef target does not match requested archetype", false)
 		}
 		return lowerValue{
-			type_: l.pkg.TypesInfo.TypeOf(n), slots: []ir.Expr{args[0].slots[0]},
+			type_: l.typeOf(n), slots: []ir.Expr{args[0].slots[0]},
 			entity: &entityReferenceValue{binding: binding},
 		}
 	}
@@ -8700,7 +8732,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 	}
 	callResult := ir.Type{Name: "void"}
 	if returns {
-		callResult = irTypeOf(l.pkg.TypesInfo.TypeOf(n))
+		callResult = irTypeOf(l.typeOf(n))
 	}
 	call := l.builder.RuntimeCall(runtime, callArgs, callResult, pure, sourcePos(l.pkg, n.Pos()))
 	if !returns {
@@ -8709,7 +8741,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		}
 		return lowerValue{}
 	}
-	resultType := l.pkg.TypesInfo.TypeOf(n)
+	resultType := l.typeOf(n)
 	if pure {
 		return lowerValue{type_: resultType, slots: []ir.Expr{call}}
 	}
@@ -8725,7 +8757,7 @@ func (l *lowerer) pure(op resource.RuntimeFunction, pos ast.Node, args ...ir.Exp
 }
 
 func (l *lowerer) aggregateCall(n *ast.CallExpr, operation string, args []lowerValue) lowerValue {
-	result := lowerValue{type_: l.pkg.TypesInfo.TypeOf(n)}
+	result := lowerValue{type_: l.typeOf(n)}
 	if result.type_ == nil {
 		l.errorAt(n, "aggregate operation %s has no result", operation)
 		return result
@@ -9528,7 +9560,7 @@ func (l *lowerer) inlineStaticCallable(call *ast.CallExpr, callable *staticCalla
 	if callable.iterator != nil || callable.streamIter != nil || callable.touchIter != nil {
 		if len(args) != 1 || !isAllowedIteratorYield(args[0].callable) {
 			l.errorAt(call, "%s", scopeIteratorDirectCallError())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+			return zeroValue(l.typeOf(call))
 		}
 	}
 	if callable.iterator != nil {
@@ -9559,13 +9591,13 @@ func (l *lowerer) inlineStaticCallable(call *ast.CallExpr, callable *staticCalla
 		return l.inlineCallArgumentsAs(call, callable.function, args, callable.resultType)
 	}
 	l.errorAt(call, "static callable has no function body")
-	return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+	return zeroValue(l.typeOf(call))
 }
 
 func (l *lowerer) inlineInterfaceMethodExpression(call *ast.CallExpr, method *types.Func, args []callArgument) lowerValue {
 	if len(args) == 0 || args[0].callable != nil {
 		l.errorAt(call, "interface method expression %s requires an explicit receiver", method.FullName())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return zeroValue(l.typeOf(call))
 	}
 	receiver := args[0].value
 	remaining := args[1:]
@@ -9573,14 +9605,14 @@ func (l *lowerer) inlineInterfaceMethodExpression(call *ast.CallExpr, method *ty
 		return l.inlineInterfaceMethodAlternatives(call, method, receiver, remaining)
 	}
 	if receiver.poisoned {
-		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+		return l.placeholderValue(l.typeOf(call), call)
 	}
 	if receiver.type_ == nil || isInterfaceType(receiver.type_) {
 		if receiver.nilPointer {
 			return l.nilInterfaceCall(call)
 		}
 		l.errorAt(call, "interface method expression %s requires a finite concrete receiver", method.FullName())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return zeroValue(l.typeOf(call))
 	}
 	return l.callConcreteMethod(call, method, receiver, remaining)
 }
@@ -9836,7 +9868,7 @@ func (l *lowerer) inlineContainerIterator(call *ast.CallExpr, iterator *containe
 }
 
 func (l *lowerer) inlineCallableAlternatives(call *ast.CallExpr, callable *staticCallable, args []callArgument) lowerValue {
-	resultType := l.pkg.TypesInfo.TypeOf(call)
+	resultType := l.typeOf(call)
 	if isFunctionType(resultType) || isContainerType(resultType) || isPointerType(resultType) {
 		l.errorAt(call, "runtime callable selection cannot return compile-time-only values")
 		return zeroValue(resultType)
@@ -10076,10 +10108,10 @@ func (l *lowerer) runsAfterYield(callable *staticCallable) bool {
 func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCallable, args []callArgument) lowerValue {
 	if len(l.inlineCalls) >= 256 {
 		l.errorAt(call, "closure inline depth exceeds 256 calls")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return zeroValue(l.typeOf(call))
 	}
 	if !l.checkExpansionLimit(call) {
-		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
+		return l.placeholderValue(l.typeOf(call), call)
 	}
 	literal := callable.literal
 	oldPkg := l.pkg
@@ -10087,17 +10119,17 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 		l.pkg = callable.pkg
 	}
 	defer func() { l.pkg = oldPkg }()
-	sig, ok := l.pkg.TypesInfo.TypeOf(literal).Underlying().(*types.Signature)
+	sig, ok := l.typeOf(literal).Underlying().(*types.Signature)
 	if !ok {
 		l.errorAt(call, "immediate closure has no static signature")
 		return lowerValue{}
 	}
 	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(call, literal, false, sig, args)
 	if !recOK {
-		return l.placeholderValue(oldPkg.TypesInfo.TypeOf(call), call)
+		return l.placeholderValue(l.resolveType(oldPkg.TypesInfo.TypeOf(call)), call)
 	}
 	if !l.checkFuncScopeLiteral(l.pkg, literal, sig) {
-		return l.placeholderValue(oldPkg.TypesInfo.TypeOf(call), call)
+		return l.placeholderValue(l.resolveType(oldPkg.TypesInfo.TypeOf(call)), call)
 	}
 	if active {
 		l.callStack[recursionKey] = true
@@ -10122,7 +10154,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	l.prepareValueParameterUsage(frame, literal.Body)
 	resultType := callable.resultType
 	if resultType == nil {
-		resultType = oldPkg.TypesInfo.TypeOf(call)
+		resultType = l.resolveType(oldPkg.TypesInfo.TypeOf(call))
 	}
 	if result, ok := l.newDescriptorMultiResult("closure.result", resultType, call); ok {
 		frame.result = result
@@ -10183,7 +10215,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 				break
 			}
 			if obj, ok := l.pkg.TypesInfo.Defs[name].(*types.Var); ok {
-				if isFunctionType(obj.Type()) {
+				if isFunctionType(l.resolveType(obj.Type())) {
 					if args[arg].callable == nil {
 						l.errorAt(call, "function parameter %s requires a static callable", name.Name)
 					} else {
@@ -10473,24 +10505,24 @@ func (l *lowerer) inlineCallArguments(n *ast.CallExpr, fn *types.Func, args []ca
 func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []callArgument, overrideResult types.Type) lowerValue {
 	if len(l.inlineCalls) >= 256 {
 		l.errorAt(n, "helper inline depth exceeds 256 calls")
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	if !l.checkExpansionLimit(n) {
-		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(n), n)
+		return l.placeholderValue(l.typeOf(n), n)
 	}
 	pkg := l.packages[fn.Pkg()]
 	if pkg == nil {
 		l.errorAt(n, "function %s has no source body", fn.FullName())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	decl := findFuncDecl(pkg, fn)
 	if decl == nil || decl.Body == nil {
 		l.errorAt(n, "function %s has no source body", fn.FullName())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(n))
+		return zeroValue(l.typeOf(n))
 	}
 	resultType := overrideResult
 	if resultType == nil {
-		resultType = l.pkg.TypesInfo.TypeOf(n)
+		resultType = l.typeOf(n)
 	}
 	sig := fn.Type().(*types.Signature)
 	sourceSig := fn.Origin().Type().(*types.Signature)
@@ -10506,7 +10538,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		l.errorAt(n, "helper %s received %d arguments; expected %d", fn.FullName(), len(args), expectedArgs)
 		return zeroValue(resultType)
 	}
-	callSig, _ := l.pkg.TypesInfo.TypeOf(n.Fun).Underlying().(*types.Signature)
+	callSig, _ := l.typeOf(n.Fun).Underlying().(*types.Signature)
 	if callSig == nil {
 		callSig = sig
 	}
@@ -10619,7 +10651,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		if arg >= len(args) {
 			break
 		}
-		if isFunctionType(parameter.Type()) {
+		if isFunctionType(l.resolveType(parameter.Type())) {
 			if args[arg].callable == nil {
 				l.errorAt(n, "function parameter %s requires a static callable", parameter.Name())
 			} else {
@@ -10973,7 +11005,7 @@ func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
 		return
 	}
 	for _, result := range n.Results {
-		if isFunctionType(l.pkg.TypesInfo.TypeOf(result)) {
+		if isFunctionType(l.typeOf(result)) {
 			l.errorAt(result, "function values cannot be returned from callbacks or helpers")
 			return
 		}
@@ -11399,7 +11431,7 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 	if n.Tag != nil {
 		tag = l.expr(n.Tag)
 		currentEntity = tag.isCurrentEntity
-		tag = l.materialize("switch.tag", l.boxed(n.Tag, tag, l.pkg.TypesInfo.TypeOf(n.Tag)), n.Tag)
+		tag = l.materialize("switch.tag", l.boxed(n.Tag, tag, l.typeOf(n.Tag)), n.Tag)
 		if tag.aggregate != nil {
 			tag = l.copyAggregate("switch.tag", tag, n.Tag)
 		} else if isPointerType(tag.type_) && tag.entity == nil && !tag.nilPointer {
@@ -11490,7 +11522,7 @@ func (l *lowerer) runsUserCode(expr ast.Expr) bool {
 			}
 		}
 		found = !library || slices.ContainsFunc(call.Args, func(argument ast.Expr) bool {
-			return isFunctionType(l.pkg.TypesInfo.TypeOf(argument))
+			return isFunctionType(l.typeOf(argument))
 		})
 		return !found
 	})
@@ -11569,7 +11601,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			return
 		}
 	}
-	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && blankExpr(n.Lhs[0]) && isFunctionType(l.pkg.TypesInfo.TypeOf(n.Rhs[0])) {
+	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && blankExpr(n.Lhs[0]) && isFunctionType(l.typeOf(n.Rhs[0])) {
 		// go/types records no type for a blank target.
 		if _, ok := l.staticCallable(n.Rhs[0]); !ok {
 			l.errorAt(n.Rhs[0], "function assignment requires a statically finite callable target")
@@ -11687,7 +11719,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			source := l.expr(assertion.X)
 			target := l.typeOf(assertion.Type)
 			if isInterfaceType(target) {
-				source = l.boxed(assertion.X, source, l.pkg.TypesInfo.TypeOf(assertion.X))
+				source = l.boxed(assertion.X, source, l.typeOf(assertion.X))
 			}
 			if source.interface_ != nil {
 				value, present := l.interfaceAssertion(assertion, source, target, true, l.frames[len(l.frames)-1].checkedAsserts[assertion])
@@ -11846,7 +11878,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			if object == nil {
 				object = l.pkg.TypesInfo.Defs[identifier]
 			}
-			if object != nil && isInterfaceType(object.Type()) {
+			if object != nil && isInterfaceType(l.resolveType(object.Type())) {
 				existing, exists := l.lookup(object)
 				if !exists || existing.interface_ == nil {
 					existing = l.newInterfaceVarValue(identifier.Name+".interface", object.Type(), identifier)
@@ -11874,7 +11906,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			if object == nil {
 				object = l.pkg.TypesInfo.Defs[identifier]
 			}
-			if object == nil || !isInterfaceType(object.Type()) {
+			if object == nil || !isInterfaceType(l.resolveType(object.Type())) {
 				l.errorAt(lhs, "finite static interface assignment requires an interface local")
 				continue
 			}
@@ -12171,7 +12203,7 @@ func (l *lowerer) forLoop(n *ast.ForStmt, label string) {
 func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	leave := l.enterLoop()
 	defer func() { leave() }()
-	if signature, ok := types.Unalias(l.pkg.TypesInfo.TypeOf(n.X)).Underlying().(*types.Signature); ok && signature.Params().Len() == 1 && signature.Results().Len() == 0 {
+	if signature, ok := types.Unalias(l.typeOf(n.X)).Underlying().(*types.Signature); ok && signature.Params().Len() == 1 && signature.Results().Len() == 0 {
 		yieldSignature, yieldOK := types.Unalias(signature.Params().At(0).Type()).Underlying().(*types.Signature)
 		if yieldOK && yieldSignature.Results().Len() == 1 {
 			if resultKind, supported := runtimeBasicKind(yieldSignature.Results().At(0).Type()); supported && resultKind == types.Bool && yieldSignature.Params().Len() <= 2 {
