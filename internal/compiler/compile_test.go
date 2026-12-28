@@ -123,7 +123,7 @@ func TestCallbackLoweringRangeAndImmediateClosure(t *testing.T) {
 	foundLevelMemoryWrite := false
 	foundLevelBucketRead := false
 	foundLevelBucketWrite := false
-	partialResultZeroes := map[int]bool{}
+	partialResultZeroes := map[string]bool{}
 	containerSizeZeroed := false
 	rangeLengthSnapshotted := false
 	transformOffsets := map[int]bool{}
@@ -165,8 +165,8 @@ func TestCallbackLoweringRangeAndImmediateClosure(t *testing.T) {
 				if place, ok := store.Place.(ir.LocalPlace); ok {
 					rangeLengthSnapshotted = rangeLengthSnapshotted || place.Name == "range.length"
 					if constant, ok := store.Value.(ir.Const); ok && constant.Value == 0 {
-						if place.Name == "partialPair.result" {
-							partialResultZeroes[place.Offset] = true
+						if place.Name == "left" || place.Name == "right" {
+							partialResultZeroes[place.Name] = true
 						}
 						containerSizeZeroed = containerSizeZeroed || place.Name == "container.size"
 					}
@@ -247,7 +247,7 @@ func TestCallbackLoweringRangeAndImmediateClosure(t *testing.T) {
 	if !foundMemoryArrayRange {
 		t.Fatal("archetype memory array range did not retain dynamic index, stride, and base offset")
 	}
-	if !partialResultZeroes[0] || !partialResultZeroes[1] || !containerSizeZeroed {
+	if !partialResultZeroes["left"] || !partialResultZeroes["right"] || !containerSizeZeroed {
 		t.Fatalf("Go zero initialization is missing: partial=%v containerSize=%v", partialResultZeroes, containerSizeZeroed)
 	}
 	if !rangeLengthSnapshotted {

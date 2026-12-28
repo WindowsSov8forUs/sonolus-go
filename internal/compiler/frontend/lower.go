@@ -1461,7 +1461,7 @@ type lowerFrame struct {
 	pkg              *packages.Package
 	vars             map[types.Object]lowerValue
 	callables        map[types.Object]*staticCallable
-	results          map[types.Object]bool
+	results          []*ast.Ident // named results
 	gotoTargets      map[*types.Label]*ir.Block
 	deferredCalls    map[*ast.DeferStmt]*deferredCall
 	deferOrder       []*deferredCall
@@ -2502,6 +2502,17 @@ func (l *lowerer) newHelperResultCell(name string, t types.Type, node ast.Node) 
 	return l.allocZeroed(name, t, node)
 }
 
+// needsDescriptor reports whether a value of t is more than its slots.
+func (l *lowerer) needsDescriptor(t types.Type) bool {
+	_, callableArray := callableArrayType(t)
+	return callableArray || isFunctionType(t) || isInterfaceType(t) || isPointerType(t) || isContainerType(t) || l.containsAggregateDescriptor(t)
+}
+
+// namedResults reports whether the results of a function have names.
+func namedResults(t *ast.FuncType) bool {
+	return t.Results != nil && len(t.Results.List) != 0 && len(t.Results.List[0].Names) != 0
+}
+
 func (l *lowerer) newDescriptorMultiResult(name string, t types.Type, node ast.Node) (lowerValue, bool) {
 	tuple, ok := types.Unalias(l.resolveType(t)).(*types.Tuple)
 	if !ok {
@@ -2509,10 +2520,7 @@ func (l *lowerer) newDescriptorMultiResult(name string, t types.Type, node ast.N
 	}
 	needsDescriptor := false
 	for index := 0; index < tuple.Len(); index++ {
-		if isPointerType(l.resolveType(tuple.At(index).Type())) {
-			needsDescriptor = true
-			break
-		}
+		needsDescriptor = needsDescriptor || l.needsDescriptor(l.resolveType(tuple.At(index).Type()))
 	}
 	if !needsDescriptor {
 		return lowerValue{}, false
@@ -3474,12 +3482,9 @@ func (l *lowerer) rebind(obj types.Object, v lowerValue) {
 		if previous, ok := l.frames[i].vars[obj]; ok {
 			// A container variable stays bound to its targets once it has several.
 			if len(l.regions) != 0 && (v.containerVariant == nil || v.containerVariant != previous.containerVariant) {
-				l.bindingChanges = append(l.bindingChanges, bindingChange{frame: l.frames[i], object: obj, value: previous, result: l.frames[i].result})
+				l.bindingChanges = append(l.bindingChanges, bindingChange{frame: l.frames[i], object: obj, value: previous})
 			}
 			l.frames[i].vars[obj] = v
-			if l.frames[i].results[obj] {
-				l.frames[i].result = v
-			}
 			return
 		}
 	}
@@ -10170,7 +10175,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	frame := &lowerFrame{
 		pkg:  l.pkg,
 		vars: cloneValueBindings(callable.captures), callables: cloneCallableBindings(callable.callables),
-		results: map[types.Object]bool{}, isHelper: true, start: l.callStart(), returnBlock: l.newBlock(),
+		isHelper: true, start: l.callStart(), returnBlock: l.newBlock(),
 	}
 	l.prepareGotoTargets(frame, literal.Body)
 	l.prepareDeferredCalls(frame, literal.Body)
@@ -10180,30 +10185,8 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	if resultType == nil {
 		resultType = l.resolveType(oldPkg.TypesInfo.TypeOf(call))
 	}
-	if result, ok := l.newDescriptorMultiResult("closure.result", resultType, call); ok {
-		frame.result = result
-	} else if isFunctionType(resultType) {
-		frame.result = lowerValue{type_: resultType}
-		frame.callableResult = l.newCallableCell("closure.callable.result", nil, call)
-	} else if isInterfaceType(resultType) {
-		frame.result = l.newInterfaceValue("closure.interface.result", resultType, call)
-		frame.interfaceResult = true
-	} else if resultType != nil {
-		if _, callableArray := callableArrayType(resultType); callableArray {
-			frame.result = l.newCallableArray("closure.callable.result", resultType, call)
-		} else if binding, entityView := l.entityBinding(resultType); entityView {
-			frame.result = l.newEntityViewLocal("closure.entity.result", resultType, binding, call)
-		} else if l.isAggregatePointerType(resultType) {
-			frame.result = l.newAggregatePointerCell("closure.aggregate.pointer.result", resultType, call)
-		} else if isPointerType(resultType) {
-			frame.result = l.newPointerCell("closure.pointer.result", resultType, call)
-		} else if isContainerType(resultType) {
-			frame.result = l.newContainerCell("closure.container.result", resultType, call)
-		} else if l.containsAggregateDescriptor(resultType) {
-			frame.result = l.newAggregateCell("closure.aggregate.result", resultType, call)
-		} else {
-			frame.result = l.allocZeroed("closure.result", resultType, call)
-		}
+	if !namedResults(literal.Type) {
+		l.newFrameResult(frame, "closure", resultType, call)
 	}
 	l.activeFrameIdx[literal] = len(l.frames)
 	l.frames = append(l.frames, frame)
@@ -10217,6 +10200,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 		l.inlineCalls = l.inlineCalls[:len(l.inlineCalls)-1]
 		l.frames = l.frames[:len(l.frames)-1]
 	}()
+	l.declareResults(frame, literal.Type.Results)
 	arg := 0
 	parameterIndex := 0
 	for fieldIndex, field := range literal.Type.Params.List {
@@ -10253,65 +10237,6 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 			parameterIndex++
 		}
 	}
-	if literal.Type.Results != nil && len(frame.result.multi) != 0 {
-		tuple, _ := types.Unalias(l.resolveType(resultType)).(*types.Tuple)
-		l.bindNamedMultiResults(frame, literal.Type.Results, tuple)
-	} else if literal.Type.Results != nil && (frame.interfaceResult || frame.callableResult != nil) {
-		l.bindNamedTargetResult(frame, literal.Type.Results)
-	} else if literal.Type.Results != nil && frame.result.aggregatePointer != nil {
-		if sig.Results().Len() != 1 {
-			l.errorAt(literal.Type.Results, "aggregate pointer helper result must be a single value")
-		} else if len(literal.Type.Results.List) == 1 && len(literal.Type.Results.List[0].Names) == 1 {
-			name := literal.Type.Results.List[0].Names[0]
-			if obj := l.pkg.TypesInfo.Defs[name]; obj != nil {
-				frame.result = l.mergeAggregatePointerValue(frame.result, lowerValue{type_: resultType, nilPointer: true}, name)
-				frame.results[obj] = true
-				frame.vars[obj] = frame.result
-			}
-		}
-	} else if literal.Type.Results != nil && frame.result.aggregate != nil {
-		if sig.Results().Len() != 1 {
-			l.errorAt(literal.Type.Results, "aggregate helper result must be a single struct value")
-		} else if len(literal.Type.Results.List) == 1 && len(literal.Type.Results.List[0].Names) == 1 {
-			name := literal.Type.Results.List[0].Names[0]
-			if obj := l.pkg.TypesInfo.Defs[name]; obj != nil {
-				frame.results[obj] = true
-				frame.vars[obj] = markVariable(frame.result)
-			}
-		}
-	} else if literal.Type.Results != nil && frame.result.slots != nil {
-		offset := 0
-		for _, field := range literal.Type.Results.List {
-			fieldType := l.typeOf(field.Type)
-			size := l.runtimeTypeOf(fieldType).Slots
-			if _, callableArray := callableArrayType(fieldType); callableArray {
-				size = 0
-			}
-			if frame.result.entity != nil {
-				size = 1
-			}
-			if len(field.Names) == 0 {
-				offset += size
-				continue
-			}
-			for _, name := range field.Names {
-				if obj := l.pkg.TypesInfo.Defs[name]; obj != nil {
-					objectType := l.resolveType(obj.Type())
-					frame.results[obj] = true
-					if frame.result.callableArray != nil {
-						frame.vars[obj] = frame.result
-					} else if frame.result.entity != nil {
-						frame.vars[obj] = lowerValue{type_: objectType, slots: frame.result.slots[offset : offset+1], places: frame.result.places[offset : offset+1], entity: frame.result.entity}
-					} else if isContainerType(objectType) || isPointerType(objectType) {
-						frame.vars[obj] = lowerValue{type_: objectType}
-					} else {
-						frame.vars[obj] = markVariable(lowerValue{type_: objectType, slots: frame.result.slots[offset : offset+size], places: frame.result.places[offset : offset+size]})
-					}
-				}
-				offset += size
-			}
-		}
-	}
 	minimumArgs := sig.Params().Len()
 	if sig.Variadic() {
 		minimumArgs--
@@ -10323,12 +10248,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	l.jump(frame.returnBlock)
 	l.setCurrent(frame.returnBlock)
 	l.runDeferredCalls(frame)
-	if isFunctionType(resultType) {
-		result := lowerValue{type_: resultType, callable: frame.callableResult}
-		l.endInlineLocalScope(result)
-		return result
-	}
-	result := frame.result
+	result := l.functionResult(frame, resultType)
 	l.endInlineLocalScope(result)
 	return result
 }
@@ -10382,56 +10302,6 @@ func (l *lowerer) inlineCall(n *ast.CallExpr, fn *types.Func, args []lowerValue)
 		arguments[i].value = value
 	}
 	return l.inlineCallArguments(n, fn, arguments)
-}
-
-func (l *lowerer) bindNamedMultiResults(frame *lowerFrame, fields *ast.FieldList, tuple *types.Tuple) {
-	if fields == nil {
-		return
-	}
-	resultIndex := 0
-	for _, field := range fields.List {
-		count := len(field.Names)
-		if count == 0 {
-			count = 1
-		}
-		for index := 0; index < count && resultIndex < len(frame.result.multi) && resultIndex < tuple.Len(); index++ {
-			value := frame.result.multi[resultIndex]
-			if len(field.Names) != 0 {
-				name := field.Names[index]
-				if value.aggregatePointer != nil {
-					value = l.mergeAggregatePointerValue(value, lowerValue{type_: tuple.At(resultIndex).Type(), nilPointer: true}, name)
-				} else if value.pointer != nil {
-					value = l.mergePointerValue(value, lowerValue{type_: tuple.At(resultIndex).Type(), nilPointer: true}, name)
-				}
-				frame.result.multi[resultIndex] = value
-				if object := l.pkg.TypesInfo.Defs[name]; object != nil {
-					frame.results[object] = true
-					frame.vars[object] = markVariable(value)
-				}
-			}
-			resultIndex++
-		}
-	}
-}
-
-// bindNamedTargetResult binds the name of an interface or function result to the
-// cell the call returns.
-func (l *lowerer) bindNamedTargetResult(frame *lowerFrame, fields *ast.FieldList) {
-	for _, field := range fields.List {
-		for _, name := range field.Names {
-			object := l.pkg.TypesInfo.Defs[name]
-			if object == nil {
-				continue
-			}
-			frame.results[object] = true
-			if frame.callableResult != nil {
-				frame.callables[object] = frame.callableResult
-				continue
-			}
-			frame.result.interface_.variable = true
-			frame.vars[object] = frame.result
-		}
-	}
 }
 
 func (l *lowerer) storeHelperResultCell(destination, source lowerValue, node ast.Node) lowerValue {
@@ -10598,31 +10468,9 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		return l.placeholderValue(resultType, n)
 	}
 	l.beginInlineLocalScope()
-	frame := &lowerFrame{pkg: pkg, vars: map[types.Object]lowerValue{}, callables: map[types.Object]*staticCallable{}, results: map[types.Object]bool{}, isHelper: true, start: l.callStart()}
-	if result, ok := l.newDescriptorMultiResult(fn.Name()+".result", resultType, n); ok {
-		frame.result = result
-	} else if isFunctionType(resultType) {
-		frame.result = lowerValue{type_: resultType}
-		frame.callableResult = l.newCallableCell(fn.Name()+".callable.result", nil, n)
-	} else if isInterfaceType(resultType) {
-		frame.result = l.newInterfaceValue(fn.Name()+".interface.result", resultType, n)
-		frame.interfaceResult = true
-	} else if resultType != nil {
-		if _, callableArray := callableArrayType(resultType); callableArray {
-			frame.result = l.newCallableArray(fn.Name()+".callable.result", resultType, n)
-		} else if binding, entityView := l.entityBinding(resultType); entityView {
-			frame.result = l.newEntityViewLocal(fn.Name()+".entity.result", resultType, binding, n)
-		} else if l.isAggregatePointerType(resultType) {
-			frame.result = l.newAggregatePointerCell(fn.Name()+".aggregate.pointer.result", resultType, n)
-		} else if isPointerType(resultType) {
-			frame.result = l.newPointerCell(fn.Name()+".pointer.result", resultType, n)
-		} else if isContainerType(resultType) {
-			frame.result = l.newContainerCell(fn.Name()+".container.result", resultType, n)
-		} else if l.containsAggregateDescriptor(resultType) {
-			frame.result = l.newAggregateCell(fn.Name()+".aggregate.result", resultType, n)
-		} else {
-			frame.result = l.allocZeroed(fn.Name()+".result", resultType, n)
-		}
+	frame := &lowerFrame{pkg: pkg, vars: map[types.Object]lowerValue{}, callables: map[types.Object]*staticCallable{}, isHelper: true, start: l.callStart()}
+	if !namedResults(decl.Type) {
+		l.newFrameResult(frame, fn.Name(), resultType, n)
 	}
 	frame.returnBlock = l.newBlock()
 	l.prepareGotoTargets(frame, decl.Body)
@@ -10645,6 +10493,7 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		}
 		l.frames = l.frames[:len(l.frames)-1]
 	}()
+	l.declareResults(frame, decl.Type.Results)
 	arg := 0
 	if sourceSig.Recv() != nil {
 		if args[arg].value.entity != nil {
@@ -10686,85 +10535,108 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 		}
 		arg++
 	}
-	if decl.Type.Results != nil && len(frame.result.multi) != 0 {
-		tuple, _ := types.Unalias(l.resolveType(resultType)).(*types.Tuple)
-		l.bindNamedMultiResults(frame, decl.Type.Results, tuple)
-	} else if decl.Type.Results != nil && (frame.interfaceResult || frame.callableResult != nil) {
-		l.bindNamedTargetResult(frame, decl.Type.Results)
-	} else if decl.Type.Results != nil && frame.result.aggregatePointer != nil {
-		if callSig.Results().Len() != 1 {
-			l.errorAt(decl.Type.Results, "aggregate pointer helper result must be a single value")
-		} else if len(decl.Type.Results.List) == 1 && len(decl.Type.Results.List[0].Names) == 1 {
-			name := decl.Type.Results.List[0].Names[0]
-			if result := pkg.TypesInfo.Defs[name]; result != nil {
-				frame.result = l.mergeAggregatePointerValue(frame.result, lowerValue{type_: resultType, nilPointer: true}, name)
-				frame.results[result] = true
-				frame.vars[result] = frame.result
-			}
-		}
-	} else if decl.Type.Results != nil && frame.result.aggregate != nil {
-		if callSig.Results().Len() != 1 {
-			l.errorAt(decl.Type.Results, "aggregate helper result must be a single struct value")
-		} else if len(decl.Type.Results.List) == 1 && len(decl.Type.Results.List[0].Names) == 1 {
-			name := decl.Type.Results.List[0].Names[0]
-			if result := pkg.TypesInfo.Defs[name]; result != nil {
-				frame.results[result] = true
-				frame.vars[result] = markVariable(frame.result)
-			}
-		}
-	} else if decl.Type.Results != nil {
-		offset, resultIndex := 0, 0
-		for _, field := range decl.Type.Results.List {
-			count := len(field.Names)
-			if count == 0 {
-				count = 1
-			}
-			for i := 0; i < count; i++ {
-				actualType := callSig.Results().At(resultIndex).Type()
-				size := irTypeOf(actualType).Slots
-				if _, callableArray := callableArrayType(actualType); callableArray {
-					size = 0
-				}
-				if frame.result.entity != nil {
-					size = 1
-				}
-				if len(field.Names) != 0 {
-					result := pkg.TypesInfo.Defs[field.Names[i]]
-					frame.results[result] = true
-					if frame.result.callableArray != nil {
-						frame.vars[result] = frame.result
-					} else if frame.result.entity != nil {
-						frame.vars[result] = lowerValue{type_: actualType, slots: frame.result.slots[offset : offset+1], places: frame.result.places[offset : offset+1], entity: frame.result.entity}
-					} else if frame.result.aggregatePointer != nil {
-						frame.vars[result] = frame.result
-					} else if isPointerType(actualType) {
-						if frame.result.pointer != nil && len(frame.result.pointer.alternatives) == 0 {
-							frame.result = l.mergePointerValue(frame.result, lowerValue{type_: actualType, nilPointer: true}, field.Names[i])
-						}
-						frame.vars[result] = frame.result
-					} else if isContainerType(actualType) {
-						frame.vars[result] = frame.result
-					} else {
-						frame.vars[result] = markVariable(lowerValue{type_: actualType, slots: frame.result.slots[offset : offset+size], places: frame.result.places[offset : offset+size]})
-					}
-				}
-				offset += size
-				resultIndex++
-			}
-		}
-	}
 	l.stmts(decl.Body.List)
 	l.jump(frame.returnBlock)
 	l.setCurrent(frame.returnBlock)
 	l.runDeferredCalls(frame)
-	if isFunctionType(resultType) {
-		result := lowerValue{type_: resultType, callable: frame.callableResult}
-		l.endInlineLocalScope(result)
-		return result
-	}
-	result := frame.result
+	result := l.functionResult(frame, resultType)
 	l.endInlineLocalScope(result)
 	return result
+}
+
+// declareVariable declares name as a variable with the zero value of its type.
+func (l *lowerer) declareVariable(name *ast.Ident) {
+	obj := l.pkg.TypesInfo.Defs[name]
+	objectType := l.resolveType(obj.Type())
+	if _, entityView := l.entityBinding(objectType); entityView {
+		l.bind(obj, l.newDescriptorCell(name.Name, objectType, name))
+		return
+	}
+	if isInterfaceType(objectType) {
+		l.bind(obj, l.newInterfaceVarValue(name.Name+".interface", objectType, name))
+		return
+	}
+	if isFunctionType(objectType) {
+		l.bindCallable(obj, l.newCallableCell(name.Name, nil, name))
+		return
+	}
+	if _, callableArray := callableArrayType(objectType); callableArray {
+		l.bind(obj, l.newCallableArray(name.Name, objectType, name))
+		return
+	}
+	if l.containsAggregateDescriptor(objectType) {
+		l.bind(obj, l.newAggregateVarCell(name.Name, objectType, name))
+		return
+	}
+	if isPointerType(objectType) {
+		value := lowerValue{type_: objectType, nilPointer: true}
+		if l.isAggregatePointerType(objectType) {
+			l.bind(obj, l.copyAggregatePointerValue(name.Name, value, name))
+		} else {
+			l.bind(obj, l.copyPointerValue(name.Name, value, name))
+		}
+		return
+	}
+	l.bind(obj, l.allocVarZeroed(name.Name, objectType, name))
+}
+
+// declareResults declares the named results of the function of frame. They are
+// variables: return assigns to them, and the caller gets what they hold then.
+func (l *lowerer) declareResults(frame *lowerFrame, fields *ast.FieldList) {
+	if fields == nil {
+		return
+	}
+	for _, field := range fields.List {
+		for _, name := range field.Names {
+			l.declareVariable(name)
+			frame.results = append(frame.results, name)
+		}
+	}
+}
+
+// functionResult is what the function of frame returns.
+func (l *lowerer) functionResult(frame *lowerFrame, resultType types.Type) lowerValue {
+	if len(frame.results) == 0 {
+		if isFunctionType(resultType) {
+			return lowerValue{type_: resultType, callable: frame.callableResult}
+		}
+		return frame.result
+	}
+	values, flat := make([]lowerValue, len(frame.results)), true
+	for index, name := range frame.results {
+		object := l.pkg.TypesInfo.Defs[name]
+		objectType := l.resolveType(object.Type())
+		if isFunctionType(objectType) {
+			values[index] = lowerValue{type_: objectType, callable: frame.callables[object]}
+		} else {
+			values[index] = frame.vars[object]
+		}
+		flat = flat && !l.needsDescriptor(objectType)
+	}
+	if len(values) == 1 {
+		return values[0]
+	}
+	if !flat {
+		return lowerValue{type_: resultType, multi: values}
+	}
+	result := lowerValue{type_: resultType}
+	for _, value := range values {
+		result.slots, result.places = append(result.slots, value.slots...), append(result.places, value.places...)
+	}
+	return result
+}
+
+// newFrameResult allocates the unnamed results of the function of frame.
+func (l *lowerer) newFrameResult(frame *lowerFrame, name string, resultType types.Type, node ast.Node) {
+	if result, ok := l.newDescriptorMultiResult(name+".result", resultType, node); ok {
+		frame.result = result
+	} else if isFunctionType(resultType) {
+		frame.result = lowerValue{type_: resultType}
+		frame.callableResult = l.newCallableCell(name+".callable.result", nil, node)
+	} else if resultType != nil {
+		frame.result = l.newHelperResultCell(name+".result", resultType, node)
+		frame.interfaceResult = isInterfaceType(resultType)
+	}
 }
 
 func (l *lowerer) stmt(stmt ast.Stmt) {
@@ -10811,42 +10683,11 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 				continue
 			}
 			for _, name := range vs.Names {
-				obj := l.pkg.TypesInfo.Defs[name]
-				objectType := l.resolveType(obj.Type())
-				if binding, entityView := l.entityBinding(objectType); entityView {
-					l.bind(obj, l.newEntityViewLocal(name.Name, objectType, binding, name))
-					continue
-				}
-				if isInterfaceType(objectType) {
-					l.bind(obj, l.newInterfaceVarValue(name.Name+".interface", objectType, name))
-					continue
-				}
-				if isFunctionType(objectType) {
-					l.bindCallable(obj, l.newCallableCell(name.Name, nil, name))
-					continue
-				}
-				if _, callableArray := callableArrayType(objectType); callableArray {
-					l.bind(obj, l.newCallableArray(name.Name, objectType, name))
-					continue
-				}
-				if kind := containsResourceHandle(objectType); kind != "" {
+				if kind := containsResourceHandle(l.resolveType(l.pkg.TypesInfo.Defs[name].Type())); kind != "" {
 					l.errorAt(name, "%s resource handle aggregates cannot be declared without a resource value", kind)
 					continue
 				}
-				if l.containsAggregateDescriptor(objectType) {
-					l.bind(obj, l.newAggregateVarCell(name.Name, objectType, name))
-					continue
-				}
-				if isPointerType(objectType) {
-					value := lowerValue{type_: objectType, nilPointer: true}
-					if l.isAggregatePointerType(objectType) {
-						l.bind(obj, l.copyAggregatePointerValue(name.Name, value, name))
-					} else {
-						l.bind(obj, l.copyPointerValue(name.Name, value, name))
-					}
-					continue
-				}
-				l.bind(obj, l.allocVarZeroed(name.Name, objectType, name))
+				l.declareVariable(name)
 			}
 		}
 	case *ast.AssignStmt:
@@ -10984,6 +10825,12 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 
 // storeReturn stores the values of a return statement of the function of frame.
 func (l *lowerer) storeReturn(frame *lowerFrame, n *ast.ReturnStmt) {
+	if len(frame.results) != 0 {
+		if len(n.Results) != 0 {
+			l.assign(&ast.AssignStmt{Lhs: identifiersAsExprs(frame.results), TokPos: n.Pos(), Tok: token.ASSIGN, Rhs: n.Results})
+		}
+		return
+	}
 	if len(frame.result.multi) != 0 {
 		l.storeMultiHelperReturn(frame, n)
 		return
@@ -11553,6 +11400,12 @@ func (l *lowerer) runsUserCode(expr ast.Expr) bool {
 	return found
 }
 
+// isResult reports whether name declares a result of the current function,
+// which can be blank.
+func (l *lowerer) isResult(name *ast.Ident) bool {
+	return slices.Contains(l.frames[len(l.frames)-1].results, name)
+}
+
 func (l *lowerer) assign(n *ast.AssignStmt) {
 	if len(n.Lhs) > 1 {
 		hasFunc := false
@@ -11625,7 +11478,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			return
 		}
 	}
-	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && blankExpr(n.Lhs[0]) && isFunctionType(l.typeOf(n.Rhs[0])) {
+	if len(n.Lhs) == 1 && len(n.Rhs) == 1 && blankExpr(n.Lhs[0]) && !l.isResult(n.Lhs[0].(*ast.Ident)) && isFunctionType(l.typeOf(n.Rhs[0])) {
 		// go/types records no type for a blank target.
 		if _, ok := l.staticCallable(n.Rhs[0]); !ok {
 			l.errorAt(n.Rhs[0], "function assignment requires a statically finite callable target")
@@ -11727,8 +11580,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 	for i, lhs := range n.Lhs {
 		identifier, ok := lhs.(*ast.Ident)
 		switch {
-		case ok && identifier.Name == "_":
+		case ok && identifier.Name == "_" && !l.isResult(identifier):
 			skipStore[i] = true
+		case ok && n.Tok == token.ASSIGN:
 		case ok:
 			// Identifier destinations have no evaluation side effects. Resolve
 			// them after the RHS so container assignments can rebind backing.
@@ -11800,6 +11654,10 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			continue
 		}
 		objectType := l.resolveType(object.Type())
+		if isFunctionType(objectType) {
+			l.rejectFunctionAssignment(n.Lhs[i])
+			return
+		}
 		if binding, entityView := l.entityBinding(objectType); entityView && values[i].nilPointer {
 			identifier := n.Lhs[i].(*ast.Ident)
 			l.bind(object, l.newEntityViewLocal(identifier.Name, objectType, binding, identifier))
@@ -12744,15 +12602,17 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 		}
 		frame.vars[sig.Recv()] = receiver
 	}
-	if sig.Results().Len() == 1 {
+	if namedResults(decl.Type) {
+		l.declareResults(frame, decl.Type.Results)
+	} else if sig.Results().Len() == 1 {
 		frame.result = l.allocZeroed("result", sig.Results().At(0).Type(), decl)
 	}
 	l.stmts(decl.Body.List)
 	l.jump(frame.returnBlock)
 	l.setCurrent(frame.returnBlock)
 	l.runDeferredCalls(frame)
-	if frame.result.slots != nil {
-		_ = builder.Return(ir.Value{Type: resultType, Slots: frame.result.slots})
+	if result := l.functionResult(frame, nil); result.slots != nil {
+		_ = builder.Return(ir.Value{Type: resultType, Slots: result.slots})
 	} else {
 		_ = builder.Return(ir.Value{Type: resultType})
 	}

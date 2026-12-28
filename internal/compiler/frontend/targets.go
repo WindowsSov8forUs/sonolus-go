@@ -86,7 +86,6 @@ type bindingChange struct {
 	frame  *lowerFrame
 	object types.Object
 	value  lowerValue
-	result lowerValue
 }
 
 func (l *lowerer) newTargetHistory(tag lowerValue) *targetHistory {
@@ -386,7 +385,6 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 		for index := len(l.bindingChanges) - 1; index >= changes; index-- {
 			change := l.bindingChanges[index]
 			change.frame.vars[change.object] = change.value
-			change.frame.result = change.result
 		}
 		l.bindingChanges = l.bindingChanges[:changes]
 	}

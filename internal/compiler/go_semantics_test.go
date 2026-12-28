@@ -422,3 +422,54 @@ func TestValueReceiverCopies(t *testing.T) {
 		},
 	})
 }
+
+func TestNamedResults(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "closure_named_ptr_and_blank_named_result",
+			top:  "type Box struct{ X float64 }\nfunc blankFirst(v float64) (_ float64, ok bool) { return v + 5, true }",
+			body: "a, b := Box{X: n.In}, Box{X: 30}\np := func(pick bool) (r *Box) {\n\tr = &a\n\tdefer func() { if pick { r = &b } }()\n\treturn\n}(true)\np.X += 4\nx, ok := blankFirst(n.In)\nif ok {\n\tn.Out = b.X + x\n}",
+			in:   3,
+			want: 42,
+		},
+		{
+			name: "named_swap_return_and_callback_named_result",
+			rawSrc: `//go:build play
+
+package main
+
+import "github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play"
+
+type Note struct {
+	play.Archetype ` + "`archetype:\"name=Note\"`" + `
+	Out float64    ` + "`archetype:\"memory\"`" + `
+	In  float64    ` + "`archetype:\"memory\"`" + `
+}
+
+func swapNamed(x, y float64) (a, b float64) {
+	a, b = x, y
+	return b, a
+}
+
+func (n *Note) SpawnOrder() (ord float64) {
+	ord = 10
+	defer func() { ord += 5 }()
+	return
+}
+
+func (n *Note) UpdateSequential() {
+	u, v := swapNamed(n.In, 9)
+	n.Out = u*10 + v + n.SpawnOrder()
+}
+`,
+			in:   4,
+			want: 109,
+		},
+		{
+			name:   "resource_handle_named_result_still_allowed",
+			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype SkinData struct {\n\tsonolus.SkinResource\n\tTap sonolus.Sprite\n}\n\nvar Skin = &SkinData{Tap: sonolus.SkinSprite(\"#NOTE_HEAD_CYAN\")}\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut float64 `archetype:\"memory\"`\n\tIn  float64 `archetype:\"memory\"`\n}\n\nfunc pickSprite() (s sonolus.Sprite) {\n\ts = Skin.Tap\n\treturn\n}\n\nfunc (n *Note) UpdateSequential() {\n\t_ = pickSprite()\n\tn.Out = n.In + 6\n}\n",
+			in:     5,
+			want:   11,
+		},
+	})
+}
