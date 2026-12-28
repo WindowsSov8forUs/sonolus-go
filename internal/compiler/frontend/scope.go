@@ -9,6 +9,7 @@ import (
 	"go/types"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -297,6 +298,19 @@ func (l *lowerer) signatureReturnsScopeRef(sig *types.Signature) (types.Type, bo
 	return nil, false
 }
 
+// typeKey numbers t so identical types share a key while equally named local types stay distinct.
+func (l *lowerer) typeKey(t types.Type) string {
+	if t == nil {
+		return "<nil>"
+	}
+	if existing := l.typeNumbers.At(t); existing != nil {
+		return existing.(string)
+	}
+	key := strconv.Itoa(l.typeNumbers.Len())
+	l.typeNumbers.Set(t, key)
+	return key
+}
+
 func (l *lowerer) scopeCacheKey(fn *types.Func, sourceSig *types.Signature) string {
 	var b strings.Builder
 	origin := fn.Origin()
@@ -305,13 +319,13 @@ func (l *lowerer) scopeCacheKey(fn *types.Func, sourceSig *types.Signature) stri
 	if tps := origSig.RecvTypeParams(); tps != nil {
 		for i := 0; i < tps.Len(); i++ {
 			b.WriteByte('|')
-			b.WriteString(types.TypeString(l.resolveType(tps.At(i)), nil))
+			b.WriteString(l.typeKey(l.resolveType(tps.At(i))))
 		}
 	}
 	if tps := sourceSig.TypeParams(); tps != nil {
 		for i := 0; i < tps.Len(); i++ {
 			b.WriteByte('|')
-			b.WriteString(types.TypeString(l.resolveType(tps.At(i)), nil))
+			b.WriteString(l.typeKey(l.resolveType(tps.At(i))))
 		}
 	}
 	return b.String()
@@ -1630,7 +1644,7 @@ func (l *lowerer) checkFuncScopeLiteral(pkg *packages.Package, lit *ast.FuncLit,
 		subs := l.captureTypeSubstitutions()
 		keys := make([]string, 0, len(subs))
 		for tp, actual := range subs {
-			keys = append(keys, types.TypeString(tp, nil)+"="+types.TypeString(actual, nil))
+			keys = append(keys, l.typeKey(tp)+"="+l.typeKey(actual))
 		}
 		slices.Sort(keys)
 		for _, k := range keys {

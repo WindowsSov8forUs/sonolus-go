@@ -389,3 +389,23 @@ func TestScopeRules(t *testing.T) {
 	}
 	runScopeRuleTable(t, cases)
 }
+
+func TestScopeLocalTypes(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runScopeRuleTable(t, []scopeRuleCase{
+		{
+			name:    "local_type_cache_ok_then_bad",
+			src:     scopePlayProgram(sonolusImp, "type Box[T any] struct{ V T }\nfunc (b Box[T]) Hold() float64 {\nv := sonolus.NewVarArray[T](2)\nv.Append(b.V)\nreturn float64(v.Len())\n}", "{\ntype S struct{ X float64 }\nn.Mem += Box[S]{V: S{X: 1}}.Hold()\n}\n{\ntype S struct{ P *float64 }\nx := 1.0\nn.Mem += Box[S]{V: S{P: &x}}.Hold()\n}"),
+			wantErr: "container element type S has a pointer, interface, container, or function",
+		},
+		{
+			name: "local_type_nested_closure_not_recursive",
+			src:  scopePlayProgram("", "func apply[T any](x T, f func(T) float64) float64 { return f(x) }", "type S struct{ X float64 }\nn.Mem = apply(S{X: 2}, func(a S) float64 {\ntype S struct{ X, Y float64 }\nreturn apply(S{X: a.X, Y: 3}, func(b S) float64 { return b.X * b.Y })\n})"),
+		},
+		{
+			name:    "local_type_same_recursive_rejected",
+			src:     scopePlayProgram("", "type Val interface{ V() float64 }\nfunc walk[T any](x T, r Val, k float64) float64 {\nif k <= 0 { return 0 }\nreturn walk(x, r, k-1)\n}", "type S struct{ X float64 }\nn.Mem = walk(S{X: 1}, nil, n.Val)"),
+			wantErr: "recursion needs compile-time constant arguments without pointers; use a loop",
+		},
+	})
+}

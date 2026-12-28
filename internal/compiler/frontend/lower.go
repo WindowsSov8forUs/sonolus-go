@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/catalog"
@@ -1537,6 +1538,7 @@ type lowerer struct {
 	callStarts                []lowerPosition
 	typeSubstitutions         []map[*types.TypeParam]types.Type
 	checkedScopes             map[string]bool
+	typeNumbers               typeutil.Map
 	usedPlaceholder           bool
 	failedScopes              []string
 	activeFrameIdx            map[any]int
