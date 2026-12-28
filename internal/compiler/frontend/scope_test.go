@@ -363,6 +363,29 @@ func TestScopeRules(t *testing.T) {
 			name: "loop_relower_ok",
 			src:  scopePlayProgram("", "func f0(x float64) float64 { return x + 1 }\nfunc f1(x float64) float64 { return f0(x) + f0(x+1) }\nfunc f2(x float64) float64 { return f1(x) + f1(x+1) }\nfunc f3(x float64) float64 { return f2(x) + f2(x+1) }\nfunc f4(x float64) float64 { return f3(x) + f3(x+1) }\nfunc f5(x float64) float64 { return f4(x) + f4(x+1) }\nfunc f6(x float64) float64 { return f5(x) + f5(x+1) }\nfunc f7(x float64) float64 { return f6(x) + f6(x+1) }\nfunc f8(x float64) float64 { return f7(x) + f7(x+1) }\nfunc f9(x float64) float64 { return f8(x) + f8(x+1) }\nfunc f10(x float64) float64 { return f9(x) + f9(x+1) }\nfunc f11(x float64) float64 { return f10(x) + f10(x+1) }\nfunc f12(x float64) float64 { return f11(x) + f11(x+1) }\nfunc f13(x float64) float64 { return f12(x) + f12(x+1) }\n", "x, y, z := 1.0, 2.0, 3.0\np, q, r := &x, &x, &x\nfor i := 0; i < 3; i++ {\n\tn.Mem += *p + f13(n.Val) + f12(n.Val)\n\tp = q\n\tq = r\n\tr = &y\n\tif n.Val > 2 { r = &z }\n}"),
 		},
+		// Generic receiver scope cache (both orders), nested generic instance, constant-evaluated stop if, pointer self-interface field
+		{
+			name:    "generic_recv_cache_ok_then_bad",
+			src:     scopePlayProgram(sonolusImp, "type Box[T any] struct{ V T }\nfunc (b Box[T]) Get() (r T) { r = b.V; return }", "b1 := Box[float64]{V: 1}\nn.Mem = b1.Get()\nb2 := Box[sonolus.VarArray[float64]]{V: sonolus.NewVarArray[float64](2)}\nv := b2.Get()\nn.Mem += float64(v.Len())"),
+			wantErr: "a container or entity view result cannot be named; remove the name",
+		},
+		{
+			name:    "generic_recv_cache_bad_then_ok",
+			src:     scopePlayProgram(sonolusImp, "type Box[T any] struct{ V T }\nfunc (b Box[T]) Get() (r T) { r = b.V; return }", "b1 := Box[sonolus.VarArray[float64]]{V: sonolus.NewVarArray[float64](2)}\nv := b1.Get()\nb2 := Box[float64]{V: 1}\nn.Mem = float64(v.Len()) + b2.Get()"),
+			wantErr: "a container or entity view result cannot be named; remove the name",
+		},
+		{
+			name: "nested_generic_inst_ok",
+			src:  scopePlayProgram("", "type Shape interface{ Area() float64 }\ntype Val float64\nfunc (v Val) Area() float64 { return float64(v) }\ntype Add[A, B Shape] struct{ X A; Y B }\nfunc (s Add[A, B]) Area() float64 { return s.X.Area() + s.Y.Area() }", "s := Add[Add[Val, Val], Val]{X: Add[Val, Val]{X: Val(n.Val), Y: Val(2)}, Y: Val(3)}\nn.Mem = s.Area()"),
+		},
+		{
+			name: "rec_stop_bool_ok",
+			src:  scopePlayProgram("", "func step(first bool) float64 { if first { return 2 + step(false) }; return 1 }", "n.Mem = step(true)"),
+		},
+		{
+			name: "self_iface_ptr_ok",
+			src:  scopePlayProgram("", "type R interface{ Read() float64 }\ntype Node struct{ I R; K float64 }\nfunc (s *Node) Read() float64 { return s.K }", "a := &Node{K: 5}\na.I = a\nn.Mem = a.I.Read()"),
+		},
 	}
 	runScopeRuleTable(t, cases)
 }

@@ -302,17 +302,10 @@ func (l *lowerer) scopeCacheKey(fn *types.Func, sourceSig *types.Signature) stri
 	origin := fn.Origin()
 	fmt.Fprintf(&b, "%p", origin)
 	origSig := origin.Type().(*types.Signature)
-	if recv := origSig.Recv(); recv != nil {
-		rt := recv.Type()
-		if ptr, ok := types.Unalias(rt).(*types.Pointer); ok {
-			rt = ptr.Elem()
-		}
-		if named, ok := types.Unalias(rt).(*types.Named); ok && named.Origin().TypeParams() != nil {
-			tps := named.Origin().TypeParams()
-			for i := 0; i < tps.Len(); i++ {
-				b.WriteByte('|')
-				b.WriteString(types.TypeString(l.resolveType(tps.At(i)), nil))
-			}
+	if tps := origSig.RecvTypeParams(); tps != nil {
+		for i := 0; i < tps.Len(); i++ {
+			b.WriteByte('|')
+			b.WriteString(types.TypeString(l.resolveType(tps.At(i)), nil))
 		}
 	}
 	if tps := sourceSig.TypeParams(); tps != nil {
@@ -1022,24 +1015,25 @@ func (sc *scopeChecker) isLevelStorageRoot(expr ast.Expr) bool {
 	return false
 }
 
-func unwrapSelfAssignRHS(info *types.Info, expr ast.Expr) ast.Expr {
+// selfAssignedValue returns the object whose value expr puts into an interface, or nil for a pointer to it.
+func selfAssignedValue(info *types.Info, expr ast.Expr) ast.Expr {
+	expr = ast.Unparen(expr)
 	for {
-		expr = ast.Unparen(expr)
-		if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType() {
-			if isInterfaceType(info.TypeOf(call)) {
-				expr = call.Args[0]
-				continue
-			}
+		call, ok := expr.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() || !isInterfaceType(info.TypeOf(call)) {
+			break
 		}
-		if u, ok := expr.(*ast.UnaryExpr); ok && u.Op == token.AND {
-			expr = u.X
-			continue
+		expr = ast.Unparen(call.Args[0])
+	}
+	if isPointerType(info.TypeOf(expr)) {
+		return nil
+	}
+	for {
+		star, ok := expr.(*ast.StarExpr)
+		if !ok {
+			return expr
 		}
-		if s, ok := expr.(*ast.StarExpr); ok {
-			expr = s.X
-			continue
-		}
-		return expr
+		expr = ast.Unparen(star.X)
 	}
 }
 
@@ -1371,8 +1365,7 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 				if x.Tok == token.ASSIGN && len(x.Rhs) == len(x.Lhs) {
 					rhs := x.Rhs[i]
 					if sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok && isInterfaceType(lt) {
-						rhsInner := unwrapSelfAssignRHS(sc.info, rhs)
-						if sameObjectPath(sc.info, sel.X, rhsInner) {
+						if value := selfAssignedValue(sc.info, rhs); value != nil && sameObjectPath(sc.info, sel.X, value) {
 							sc.l.errorAt(x, "a struct cannot be assigned to its own interface field %s; wrap it in a different type", sel.Sel.Name)
 						}
 					}
@@ -1666,21 +1659,9 @@ func (l *lowerer) checkExpansionLimit(call ast.Node) bool {
 	return true
 }
 
-func (l *lowerer) noteIfStopCondition(n *ast.IfStmt) {
-	if n == nil || n.Init != nil || len(l.frames) == 0 {
-		return
-	}
-	frame := l.frames[len(l.frames)-1]
-	if frame.loops != 0 {
-		return
-	}
-	bin, ok := ast.Unparen(n.Cond).(*ast.BinaryExpr)
-	if !ok {
-		return
-	}
-	switch bin.Op {
-	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-		frame.hadConstStopIf = true
+func (l *lowerer) noteIfStopCondition() {
+	if len(l.frames) != 0 {
+		l.frames[len(l.frames)-1].hadConstStopIf = true
 	}
 }
 
@@ -1714,7 +1695,7 @@ func (l *lowerer) recursionCallFingerprint(args []callArgument) (string, bool) {
 	return result.String(), true
 }
 
-func (l *lowerer) checkRecursion(call *ast.CallExpr, target any, stateTarget any, isGeneric bool, sig *types.Signature, args []callArgument) (recursiveCallKey, int, bool, bool) {
+func (l *lowerer) checkRecursion(call *ast.CallExpr, target any, isGeneric bool, sig *types.Signature, args []callArgument) (recursiveCallKey, int, bool, bool) {
 	if l.activeFrameIdx == nil {
 		l.activeFrameIdx = map[any]int{}
 	}
@@ -1747,7 +1728,7 @@ func (l *lowerer) checkRecursion(call *ast.CallExpr, target any, stateTarget any
 		l.errorAt(call, "recursion needs a single comparison as the stop condition; use a loop")
 		return recursiveCallKey{}, prevIdx, true, false
 	}
-	rk := recursiveCallKey{target: stateTarget, args: fingerprint}
+	rk := recursiveCallKey{target: target, args: fingerprint}
 	if l.callStack[rk] {
 		l.errorAt(call, "recursion needs arguments that progress towards a stop condition; use a loop")
 		return recursiveCallKey{}, prevIdx, true, false
@@ -1959,6 +1940,13 @@ func (l *lowerer) checkPackageVarScope(object types.Object, node ast.Node) (lowe
 	if !ok || variable.Pkg() == nil || variable.IsField() || isSonolusPkg(variable.Pkg()) {
 		return lowerValue{}, false
 	}
+	if variable.Parent() != variable.Pkg().Scope() {
+		if len(l.errs) == 0 {
+			return lowerValue{}, false
+		}
+		// a local variable whose declaration has already been refused
+		return l.placeholderValue(l.resolveType(variable.Type()), node), true
+	}
 	owner := l.packages[variable.Pkg()]
 	if owner == nil {
 		return lowerValue{}, false
@@ -2034,8 +2022,12 @@ func scopeContainerClearError() string {
 	return "a container cannot be cleared by assignment; call Clear() on the container, or assign a container created with NewVarArray, NewArrayMap, or NewArraySet"
 }
 
-func scopeNilInterfaceCallError() string {
-	return "method called on an interface that is always nil"
+// nilInterfaceCall reports a method call on an interface that is always nil, unless an earlier error may be why it is.
+func (l *lowerer) nilInterfaceCall(call *ast.CallExpr) lowerValue {
+	if len(l.errs) == 0 {
+		l.errorAt(call, "method called on an interface that is always nil")
+	}
+	return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
 }
 
 func scopeMultiFunctionAssignError() string {

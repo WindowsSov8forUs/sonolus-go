@@ -6174,8 +6174,7 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 		return l.placeholderValue(l.pkg.TypesInfo.TypeOf(call), call)
 	}
 	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
-		l.errorAt(call, "%s", scopeNilInterfaceCallError())
-		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+		return l.nilInterfaceCall(call)
 	}
 	resultType := l.pkg.TypesInfo.TypeOf(call)
 	var result lowerValue
@@ -9469,8 +9468,7 @@ func (l *lowerer) inlineInterfaceMethodExpression(call *ast.CallExpr, method *ty
 	}
 	if receiver.type_ == nil || isInterfaceType(receiver.type_) {
 		if receiver.nilPointer {
-			l.errorAt(call, "%s", scopeNilInterfaceCallError())
-			return zeroValue(l.pkg.TypesInfo.TypeOf(call))
+			return l.nilInterfaceCall(call)
 		}
 		l.errorAt(call, "interface method expression %s requires a finite concrete receiver", method.FullName())
 		return zeroValue(l.pkg.TypesInfo.TypeOf(call))
@@ -9985,7 +9983,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 		l.errorAt(call, "immediate closure has no static signature")
 		return lowerValue{}
 	}
-	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(call, literal, literal, false, sig, args)
+	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(call, literal, false, sig, args)
 	if !recOK {
 		return l.placeholderValue(oldPkg.TypesInfo.TypeOf(call), call)
 	}
@@ -10411,7 +10409,6 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	}
 	l.typeSubstitutions = append(l.typeSubstitutions, substitutions)
 	defer func() { l.typeSubstitutions = l.typeSubstitutions[:len(l.typeSubstitutions)-1] }()
-	origin := fn.Origin()
 	isGeneric := (sourceSig.TypeParams() != nil && sourceSig.TypeParams().Len() > 0)
 	if recv := sourceSig.Recv(); recv != nil {
 		rt := recv.Type()
@@ -10422,7 +10419,8 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 			isGeneric = true
 		}
 	}
-	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(n, origin, l.scopeCacheKey(fn, sourceSig), isGeneric, sourceSig, args)
+	target := l.scopeCacheKey(fn, sourceSig)
+	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(n, target, isGeneric, sourceSig, args)
 	if !recOK {
 		return l.placeholderValue(resultType, n)
 	}
@@ -10466,19 +10464,19 @@ func (l *lowerer) inlineCallArgumentsAs(n *ast.CallExpr, fn *types.Func, args []
 	l.prepareDeferredCalls(frame, decl.Body)
 	l.prepareCallableMutability(frame, decl.Body)
 	l.prepareValueParameterUsage(frame, decl.Body)
-	l.activeFrameIdx[origin] = len(l.frames)
+	l.activeFrameIdx[target] = len(l.frames)
 	l.frames = append(l.frames, frame)
 	if active {
 		l.callStack[recursionKey] = true
 	}
-	l.callStack[origin] = true
+	l.callStack[target] = true
 	defer func() {
 		if active {
 			delete(l.callStack, recursionKey)
-			l.activeFrameIdx[origin] = prevFrameIdx
+			l.activeFrameIdx[target] = prevFrameIdx
 		} else {
-			delete(l.callStack, origin)
-			delete(l.activeFrameIdx, origin)
+			delete(l.callStack, target)
+			delete(l.activeFrameIdx, target)
 		}
 		l.frames = l.frames[:len(l.frames)-1]
 	}()
@@ -11936,7 +11934,6 @@ func (l *lowerer) ifStmt(n *ast.IfStmt) {
 		l.stmt(n.Init)
 	}
 	if condition, ok := constantBool(l.pkg, n.Cond); ok {
-		l.noteIfStopCondition(n)
 		if condition {
 			l.stmts(n.Body.List)
 		} else if n.Else != nil {
@@ -11950,7 +11947,7 @@ func (l *lowerer) ifStmt(n *ast.IfStmt) {
 	}
 	if len(cond.slots) == 1 {
 		if constant, ok := cond.slots[0].(ir.Const); ok {
-			l.noteIfStopCondition(n)
+			l.noteIfStopCondition()
 			if constant.Value != 0 {
 				l.stmts(n.Body.List)
 			} else if n.Else != nil {
@@ -12501,7 +12498,9 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	if resources != nil {
 		resourceIDs = resources.FieldIDs
 	}
-	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{fn.Origin(): true}, activeFrameIdx: map[any]int{fn.Origin(): 0}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypes: archetypes}
+	l := &lowerer{mode: m, phase: phase, checks: checks, packages: packagesByTypes, pkg: pkg, builder: builder, callStack: map[any]bool{}, activeFrameIdx: map[any]int{}, resourceIDs: resourceIDs, streamSize: resources.StreamSize, configuration: configuration, levelGlobalFields: levelGlobalFields, packageGlobals: packageGlobals, packagePointers: packagePointers, packageInitialization: packageInitialization, currentArchetype: currentArchetype, archetypes: archetypes}
+	self := l.scopeCacheKey(fn, fn.Origin().Type().(*types.Signature))
+	l.callStack[self], l.activeFrameIdx[self] = true, 0
 	if !l.checkFuncScope(pkg, fn, decl.Name, decl.Type, decl.Body, sig) {
 		sort.SliceStable(l.errs, func(i, j int) bool { return l.errs[i].Error() < l.errs[j].Error() })
 		return nil, false, l.errs
