@@ -2,10 +2,12 @@ package source
 
 import (
 	"fmt"
+	"go/ast"
 	"runtime/debug"
 	"strings"
 	"sync"
 
+	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/intrinsic"
@@ -79,7 +81,26 @@ func load(parser *goparse.Parser, pattern ...string) ([]*packages.Package, error
 	if err := intrinsic.ValidateStandardImports(pkgs...); err != nil {
 		return nil, err
 	}
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+		if pkg.Module != nil {
+			RemoveParentheses(pkg)
+		}
+	})
 	return pkgs, nil
+}
+
+// RemoveParentheses drops parenthesized expression wrappers from the syntax of
+// a type-checked package. The AST already encodes operator grouping, and forms
+// such as (x.F)(y) normalize directly to x.F(y).
+func RemoveParentheses(pkg *packages.Package) {
+	for _, file := range pkg.Syntax {
+		astutil.Apply(file, nil, func(cursor *astutil.Cursor) bool {
+			if group, ok := cursor.Node().(*ast.ParenExpr); ok {
+				cursor.Replace(group.X)
+			}
+			return true
+		})
+	}
 }
 
 func Load(pattern ...string) ([]*packages.Package, error) {

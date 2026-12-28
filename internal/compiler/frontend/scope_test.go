@@ -9,6 +9,7 @@ import (
 
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/frontend"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/mode"
+	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/source"
 )
 
 type scopeRuleCase struct {
@@ -40,6 +41,11 @@ func runScopeRuleTable(t *testing.T, cases []scopeRuleCase) {
 	if err != nil {
 		t.Fatalf("packages.Load failed: %v", err)
 	}
+	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		if p.Module != nil {
+			source.RemoveParentheses(p)
+		}
+	})
 	byName := make(map[string]*packages.Package, len(pkgs))
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
