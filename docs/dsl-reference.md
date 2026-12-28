@@ -249,9 +249,9 @@ type TapNote struct {
 
 abstract archetype 不得声明 runtime name 或 `hasInput`，不会出现在 EngineData、`list` schema 或 Development Level 契约中，但可作为 `EntityRef[T]` 的静态目标；non-strict match 与 checked `Get` 接受任意具体派生类型，strict match 永远不把 abstract base 当作实际 runtime archetype。abstract archetype 不能被 `Spawn`。
 
-具体 Archetype 可在 marker 中声明有限数值 key，例如 `archetype:"name=TapNote,key=1"`。未声明时 key 为 `-1`，派生类型默认继承基类 key。`play/watch/preview.Entity.Key()` 返回当前 callback 所属具体 Archetype 的 key；`EntityRef[T].Key()` 根据引用实体的实际 runtime archetype 返回 key，即使 `T` 是 abstract base 或 `AnyArchetype`。这与 Py 的 entity key 语义一致，不要求调用方枚举 runtime archetype ID。
+具体 Archetype 可在 marker 中声明有限数值 key，例如 `archetype:"name=TapNote,key=1"`。未声明时 key 为 `-1`，派生类型默认继承基类 key。`play/watch/preview.Entity.Key()` 返回当前 callback 所属具体 Archetype 的 key；`EntityRef[T].Key()` 根据引用实体的实际 runtime archetype 返回 key，即使 `T` 是 abstract base 或 `AnyArchetype`；编号无效（为负或超出最后一个实体）时返回 `-1`。这与 Py 的 entity key 语义一致，不要求调用方枚举 runtime archetype ID。
 
-`sonolus.EntityRef[T].Get()` 返回目标 Archetype 的类型化 runtime view。`GetUnchecked` 跳过引用检查；`EntityRefAs`、`EntityRefMatches` 与 `EntityRefGetAs` 支持 `AnyArchetype` 和继承关系下的静态转换、strict/non-strict 匹配与访问。启用 runtime checks 时，`Get`/`GetAs` 会验证非负 index 与目标 MRO。返回 entity view 的 helper 可用 `nil` 表示缺失目标；调用方可判 nil、复制或重新赋 nil，非 nil view 继续保留目标 archetype descriptor 与动态实体 index。
+`sonolus.EntityRef[T].Get()` 返回目标 Archetype 的类型化 runtime view。`GetUnchecked` 跳过引用检查；`EntityRefAs`、`EntityRefMatches` 与 `EntityRefGetAs` 支持 `AnyArchetype` 和继承关系下的静态转换、strict/non-strict 匹配与访问。实体编号须为整数；编号无效（为负或超出最后一个实体）时，`EntityRefMatches`（含 `AnyArchetype`）为 `false`，启用 runtime checks 时 `Get`/`EntityRefGetAs` 终止 callback。返回 entity view 的 helper 可用 `nil` 表示缺失目标；调用方可判 nil、复制或重新赋 nil，非 nil view 继续保留目标 archetype descriptor 与动态实体 index。
 
 Archetype callback 内可使用 `play.CurrentEntityRef[T]()`、`watch.CurrentEntityRef[T]()` 或 `preview.CurrentEntityRef[T]()` 获取当前实体引用。`T` 必须是当前具体 Archetype、其 MRO 中的基类或 `sonolus.AnyArchetype`；这对应 Py 的 `self.ref()`，无需手工读取 `Entity.Info().Index` 后构造引用。
 
@@ -344,6 +344,8 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - Watch：嵌入 `watch.GlobalCallbacks` 后可选 `func UpdateSpawn() float64`。
 - Tutorial：嵌入 `tutorial.GlobalCallbacks` 后可选 `func Preprocess()`、`Navigate()`、`Update()`。
 
+有返回值的 Archetype callback 与全局 callback 也可以给返回值命名，支持裸 `return` 和在 `defer` 中修改返回值。
+
 ## 支持的 Go 子集
 
 支持：
@@ -352,7 +354,7 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 标量、已登记 struct 和定长数组复合值，字段访问和数组索引。
 - 算术、比较、逻辑短路、显式数值转换，以及 `go/types` 可证明的 bool/int/float constant builtin 结果（例如 `len("static")`）；这不会开放 runtime string。
 - 支持 `if/else`、三段式与条件 `for`、expression/type `switch`、`fallthrough`、`goto`、带标签或无标签的 `break` / `continue` 和 `return`。使用 `goto` 的函数及其内嵌闭包（包括仅内嵌闭包内含 `goto` 的外层函数）不能做类型断言、type switch，也不能重新赋值指针、接口、容器、函数或含这些值的 struct 和数组。实体视图可以重新赋值。跳转仍须满足 Go 对作用域和变量声明的要求。
-- 单次注册的 `defer`，包括 runtime 分支中的 defer、参数立即求值、闭包引用捕获、命名返回值修改与 LIFO 执行。循环中的 defer 或与 `goto` 共存的 defer 可能重复注册，需要 Sonolus 不具备的 runtime defer stack，因此稳定拒绝。
+- 单次注册的 `defer`，包括 runtime 分支中的 defer、参数立即求值、闭包引用捕获、命名返回值修改与 LIFO 执行。`defer` 只在函数或 callback 正常返回时执行；因 `Terminate`、运行时检查失败、整数除零或解引用空指针、空视图等提前终止整个 callback 时，已注册的 `defer` 不会执行。循环中的 defer 或与 `goto` 共存的 defer 可能重复注册，需要 Sonolus 不具备的 runtime defer stack，因此稳定拒绝。
 - `range` 整数、定长数组、定长数组指针、静态 variadic 参数和 catalog 容器。与 Go 一致，数组值在进入 value iteration 前复制快照；数组指针表达式只求值一次并从原 backing 实时读取；用 `=` 接收时先算好左边各个位置，再开始写入。只迭代 index 时允许 nil 数组指针，因为不会发生解引用。`len`/`cap` 同样接受定长数组指针并直接返回静态长度。
 - 不在关卡内存、实体等存储里的数组，即局部变量、literal、函数返回值、package 常量表、variadic 参数和指向局部数组的指针，`range` 时与 sonolus.js 一样按元素逐个展开循环体：下标和常量元素在每一份里都是编译期常量，每个元素也有自己的循环变量。展开没有长度上限，编译产物随元素个数变大；`-O 0` 不复用各份循环体的临时存储，元素较多时可能超出临时内存上限而编译失败，`-O 1` 和 `-O 2` 会复用；数组较长又不需要这些常量时，写成 `for i := range len(values)` 再按下标读取，就仍是一个运行时循环。存储里的数组、容器和整数的 `range` 一直是运行时循环。
 - Go 1.25 range-over-func 的 0/1/2 value yield、`break`、`continue`、`goto` 和外层 `return`；离开循环时与 Go 一致，先执行迭代函数余下的代码和 `defer`，再返回或跳转；迭代函数可以来自其他 package，也可以嵌套遍历同一个迭代函数；接收的变量可以比 yield 的值少。
@@ -364,13 +366,13 @@ Archetype receiver method 只有在名称与下表 callback 签名同时匹配�
 - 普通 package scalar、record 与定长数组同样要求 pure static initializer，并在 callback 中保持不可变。常量索引直接选择对应 slot。动态索引带边界检查，按元素值选择 lowering：等差的单槽常量表降为 `first + index·step`；其余全部为常量且每个值都能被 binary32 精确表示的数组（含多槽元素与不可寻址的数组字面量）与 sonolus.py 一样放入 `EngineRom`，每个访问点只生成一次 ROM 读取；不能被 binary32 精确表示的表保持精确值，生成只物化所选元素的有限 switch。三者都不为每次访问复制完整 package array backing。
 - 具有 pure static initializer 的 package scalar、runtime record 与定长数组可在 callback 中读取；数组额外支持动态索引和 value range。值会在使用点按 runtime layout 重建且始终不可变，callback 不能修改 package 值整体、字段或数组元素。该能力对应 Py module-level 常量与常量表，但不把 package variable 变成 Sonolus runtime storage。
 - 支持 callback 内的非逃逸 `new(T)`、指针别名、判空、比较、传参、返回、有限目标之间改指，以及通过指针读写 struct 字段和数组元素。可以指向普通值、struct 和定长数组，含指针或接口字段的 struct 和数组也可以，含实体视图的除外。局部 struct 和数组按值复制，指针字段保留原指向，比较时检查是否指向同一处。把当前实体直接传给 helper 后，helper 对其字段的写入作用于当前实体。解引用 `nil` 指针在所有检查等级下都终止 callback，`notify` 额外给出诊断。
-- Concrete `EntityRef.Get()` view 可保存在 callback-local nullable Archetype pointer：无初始化或显式 `nil` 的局部变量以 entity index `-1` 初始化，可在 runtime 分支中接收同一 Archetype 的 view、重新赋值为 `nil`，并在合流后比较、访问字段或传给 helper。该局部始终保持一个静态 Archetype target，不会退化为普通 pointer、Runtime heap object 或开放类型 entity handle。
+- Concrete `EntityRef.Get()` view 可保存在 callback-local nullable Archetype pointer：无初始化或显式 `nil` 的局部变量，以及局部 struct、定长数组和容器元素中的视图零值，都以空视图（entity index `-1`）初始化；可在 runtime 分支中接收同一 Archetype 的 view、重新赋值为 `nil`，并在合流后比较、访问字段或传给 helper。读写空视图的字段在所有检查等级下都会终止 callback，`notify` 额外给出诊断。该局部始终保持一个静态 Archetype target，不会退化为普通 pointer、Runtime heap object 或开放类型 entity handle。
 - 在 `EntityRef.Get()` view 上选取内嵌的 Archetype 基类（`view.Base`）是保持实体绑定的向上转型：结果仍指向同一个实体，类型为基类，对应 sonolus.py 中把其他实体的实例当作基类传入函数。它只能被取地址（`&view.Base`，得到可传给 `*Base` helper 的 view）或继续选取字段（`view.Base.Field`）；字段访问照常按存储检查（`shared` 只在可写回调中可写，`memory` 不可访问）。复制（`b := view.Base`）或按值传参没有 view 表示，会在编译期拒绝。当前 Archetype 也内嵌该基类时同样按另一个实体处理。
 - 普通函数的多个返回值可以包含普通值、单独的指针和单独的实体视图，例如 `(*Note, bool)`。指针和视图分别保留所指对象及 `nil` 状态。接口、容器、函数以及含引用的 struct 和数组只能单独返回。经接口调用的方法返回多个值时，每一项都必须是普通值。
 - 静态 interface concrete type 传播、有限 concrete-type variant、helper 参数/返回、method devirtualization、type switch/type assertion，以及泛型实例中的同类静态分派。Interface 方法返回另一个 interface 时，callback-local result cell 合并各 concrete descriptor 与 bare `nil`；entity-view payload 继续保留 Archetype binding 和 entity index，因此可在调用端继续进行下一层 dispatch。对可能为 `nil` 的 interface 结果 dispatch 与 nil pointer 解引用一致地在所有 runtime-check 等级终止 callback；静态恒为 `nil` 的 interface 结果 dispatch 仍在编译期拒绝。
 - Static interface 可保存到 callback-local 普通 struct/定长数组字段，也可携带 `EntityRef.Get()` entity-view payload；aggregate 或 interface 复制会快照 concrete-type tag 与 payload descriptor。Pointer 与 entity-view concrete payload 都保留原对象身份，因此接口字段重绑不会改变既有副本，而接口方法对所选对象的修改继续通过原别名可见。interface 值之间，以及 interface 与具体类型的值或 `nil` 之间，都可以用 `==`、`!=`（含 `switch` 的 `case`）比较，具体类型相同且内容相等才算相等。
 - package-scope `new(T)` 和 `&T{…}` 要求 `T` 是用户定义的命名类型，且对象图在编译期有限、固定。命名数值类型可用 `new(T)`，命名数组和 struct（包括泛型 struct 的实例）还可用 `&T{…}`。对象分配在当前模式的 semantic memory 中。同一指针可跨 callback 保持对象身份并通过 pointer receiver/helper 读写。Runtime block 的物理零值直接表示全零对象图；存在非零 scalar 或非 nil pointer/interface 初值时，Compiler 按稳定 storage/offset/name 顺序生成带内部完成 flag 的初始化 CFG，由首个实际执行的 preprocess 恰好提交一次，后续实体 preprocess 不会重置已经修改的对象。具有其他 callback 但未声明 preprocess 的具体 Archetype 会取得 order 0 的合成 preprocess；Tutorial 的 Navigate/Update 也采用同样规则。package object 写权限仍服从实际 block：Play 为 preprocess/updateSequential/touch，Watch 为 preprocess/updateSequential，Preview 仅 preprocess，Tutorial 为 preprocess/navigate/update。Watch `UpdateSpawn` 没有可保证的全局写入初始化阶段，因此只能读取全零初始 package object；引用需要 Runtime 初始化的对象会稳定拒绝。动态堆分配、动态长度数组、container backing 和循环对象图仍拒绝。
-- 支持泛型函数值、闭包和命名函数类型转换，例如将签名匹配的函数转换成 `iter.Seq[T]`。泛型函数值和闭包保留创建时的类型实参。支持 `min`、`max`、`sonolus.Zero[T]()` 和 `sonolus.SlotsOf[T]()`。`Zero` 和 `SlotsOf` 直接写在调用处。`sonolus.Zero[T]()` 对指针和 interface 返回 `nil`，对含指针或 interface 的 struct 和定长数组也返回零值。不能用 `Zero` 清空容器或创建函数、资源句柄。
+- 支持泛型函数值、闭包和命名函数类型转换，例如将签名匹配的函数转换成 `iter.Seq[T]`。泛型函数值和闭包保留创建时的类型实参。支持 `min`、`max`、`sonolus.Zero[T]()` 和 `sonolus.SlotsOf[T]()`。`Zero` 和 `SlotsOf` 直接写在调用处。`sonolus.Zero[T]()` 对指针、实体视图和 interface 返回 `nil`，对含指针、实体视图或 interface 的 struct 和定长数组也返回零值。不能用 `Zero` 清空容器或创建函数、资源句柄。
 - `VarArray` 支持 checked / unchecked 读写与追加、查询、删除、交换、重排、正反向遍历、稳定排序、原子 `Extend` 和稳定 min/max。`ArrayMap` 与 `ArraySet` 支持容量查询，`ArrayMap` 还提供 key、value 和 item 迭代器。元素、键和值都必须占用至少一个 slot。容器变量在声明时初始化，之后可以在有限个 backing 和 capacity 之间切换。复制容器会保留当时选中的 backing，通过副本修改元素也会影响原容器。容器可以作为参数、单个未命名返回值或 callback 局部 struct 的字段。对还没有赋值的容器调用方法，在所有 runtime-check 等级终止 callback，`notify` 额外发出诊断。
 - `SortLinkedEntities` 与 `SortDoublyLinkedEntities` 使用稳定 bottom-up merge sort，仅重排链接。链表输入必须无环。
 
