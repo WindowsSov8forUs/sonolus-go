@@ -258,3 +258,60 @@ func TestEmbeddedPointerFields(t *testing.T) {
 		},
 	})
 }
+
+func TestInterfaceComparison(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "immediate_iface_assert_and_compare",
+			top:  "type Reader interface{ Read() float64 }\ntype Box struct{ X float64 }\nfunc (b *Box) Read() float64 { return b.X }",
+			body: "b := Box{X: n.In}\ng := any(&b)\nv := any(&b).(Reader).Read()\nif g == &b && any(n.In) == n.In && any((*Box)(nil)) != nil {\n\tn.Out = v + 10\n}",
+			in:   6,
+			want: 16,
+		},
+		{
+			name: "switch_mixed_iface_and_ptr_freeze",
+			body: "x, y := n.In, n.In+1\np := &x\nflip := func() *float64 { p = &y; return &y }\nswitch p {\ncase flip():\n\tn.Out = -1\ncase &x:\n\tn.Out = 20\n}\nvar k any = n.In\nswitch n.In {\ncase k:\n\tn.Out += 5\n}",
+			in:   3,
+			want: 25,
+		},
+		{
+			name:    "mutable_typeswitch_default_and_zero",
+			imports: sonolusImp,
+			top:     "type Holder struct {\n\tA any\n\tP *float64\n}",
+			body:    "var g any = int(3)\nswitch v := g.(type) {\ncase float64:\n\tn.Out = v\ndefault:\n\tv = n.In + 4\n\tif f, ok := v.(float64); ok {\n\t\tn.Out = f\n\t}\n}\nh := Holder{A: 1.0, P: &n.Out}\nh = sonolus.Zero[Holder]()\nif h.A == nil && h.P == nil && sonolus.Zero[any]() == nil {\n\tn.Out += 10\n}",
+			in:      2,
+			want:    16,
+		},
+		{
+			name: "immutable_typeswitch_default_rebox",
+			body: "var g any = n.In\nswitch v := g.(type) {\ncase int:\n\tn.Out = float64(v)\ndefault:\n\tif any(v) == n.In {\n\t\tn.Out = n.In + 9\n\t}\n}",
+			in:   4,
+			want: 13,
+		},
+		{
+			name: "type_param_ptr_conversion_method",
+			top:  "type Scalar float64\nfunc (s *Scalar) Add(d float64) { *s += Scalar(d) }\nfunc applyPtr[T any, P interface {\n\t*T\n\tAdd(float64)\n}](v T) T {\n\tP(&v).Add(7)\n\treturn v\n}",
+			body: "n.Out = float64(applyPtr(Scalar(n.In)))",
+			in:   5,
+			want: 12,
+		},
+		{
+			name:    "switch_invalid_tag_reports_without_panic",
+			body:    "switch int(n.In) & 3 {\ncase 0:\n\tn.Out = 1\n}",
+			wantErr: "unsupported binary operation &",
+		},
+		{
+			name:    "switch_current_entity_with_view_reports_ref_hint",
+			imports: sonolusImp,
+			body:    "v := sonolus.EntityRef[Note]{Index: 0}.Get()\nswitch v {\ncase n:\n\tn.Out = 1\n}",
+			wantErr: "CurrentEntityRef",
+		},
+		{
+			name:   "plain_pointer_conversion_tags",
+			rawSrc: "//go:build play\n\npackage main\n\nimport \"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n\ntype BoxA struct{ X, Y float64 }\ntype BoxB struct {\n\tX float64 `json:\"x\"`\n\tY float64 `json:\"y\"`\n}\n\nvar gBox = &BoxA{X: 3, Y: 4}\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut float64 `archetype:\"memory\"`\n\tIn  float64 `archetype:\"memory\"`\n}\n\nfunc (n *Note) Preprocess() {}\n\nfunc (n *Note) UpdateSequential() {\n\tq := (*BoxB)(gBox)\n\tq.X += n.In\n\tn.Out = gBox.X + q.Y\n}\n",
+			in:     5,
+			want:   12,
+		},
+	})
+}

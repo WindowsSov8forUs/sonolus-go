@@ -1070,11 +1070,14 @@ type levelGlobalValue struct {
 	write       bool
 }
 
-func levelGlobalChild(declaration *LevelGlobalFieldDeclaration, object *types.Var) *LevelGlobalFieldDeclaration {
+func levelGlobalChild(declaration *LevelGlobalFieldDeclaration, record *types.Struct, index int) *LevelGlobalFieldDeclaration {
 	for _, child := range declaration.Fields {
-		if child.Object == object {
+		if child.Object == record.Field(index) {
 			return child
 		}
+	}
+	if len(declaration.Fields) == record.NumFields() {
+		return declaration.Fields[index]
 	}
 	return nil
 }
@@ -2573,6 +2576,8 @@ func (l *lowerer) newDescriptorCell(name string, t types.Type, node ast.Node) lo
 
 func (l *lowerer) storeDescriptor(destination, source lowerValue, node ast.Node) {
 	switch {
+	case destination.interface_ != nil:
+		l.storeInterfaceValue(destination, source, node)
 	case destination.persistentPointer != nil:
 		l.storePersistentPointer(destination, source, node)
 	case destination.aggregatePointer != nil || isAggregatePointerValue(source):
@@ -4299,6 +4304,13 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		b := l.expr(n.Y)
 		bCur := b.isCurrentEntity
+		if n.Op == token.EQL || n.Op == token.NEQ {
+			target := l.resolveType(l.pkg.TypesInfo.TypeOf(n.X))
+			if !isInterfaceType(target) {
+				target = l.resolveType(l.pkg.TypesInfo.TypeOf(n.Y))
+			}
+			a, b = l.boxed(n.X, a, target), l.boxed(n.Y, b, target)
+		}
 		if b.entity != nil {
 			b = l.allocEntityView("binary.right.entity", b, n.Y)
 		} else {
@@ -4504,6 +4516,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		}
 		value := l.expr(n.X)
 		target := l.resolveType(l.pkg.TypesInfo.TypeOf(n.Type))
+		if isInterfaceType(target) {
+			value = l.boxed(n.X, value, l.pkg.TypesInfo.TypeOf(n.X))
+		}
 		if value.interface_ != nil {
 			result, ok := l.interfaceAssertion(n, value, target, false, assertionUnchecked)
 			_ = ok
@@ -4807,8 +4822,18 @@ func (l *lowerer) valueEqual(equal ir.Expr, left, right lowerValue, node ast.Nod
 			return nil, false
 		}
 		return and(condition), true
+	case left.interface_ != nil && right.nilPointer:
+		return and(l.pure(resource.RuntimeFunctionEqual, node, left.interface_.tag.slots[0], ir.Const{Value: -1})), true
+	case left.nilPointer && right.interface_ != nil:
+		return and(l.pure(resource.RuntimeFunctionEqual, node, right.interface_.tag.slots[0], ir.Const{Value: -1})), true
 	case left.interface_ != nil || right.interface_ != nil:
 		return nil, false
+	case left.entity != nil && right.nilPointer:
+		return and(l.pure(resource.RuntimeFunctionLess, node, left.slots[0], ir.Const{})), true
+	case left.nilPointer && right.entity != nil:
+		return and(l.pure(resource.RuntimeFunctionLess, node, right.slots[0], ir.Const{})), true
+	case left.entity != nil && right.entity != nil:
+		return and(l.pure(resource.RuntimeFunctionEqual, node, left.slots[0], right.slots[0])), true
 	case isStaticPointer(left) && isStaticPointer(right):
 		return and(l.targetEqual(left, right, node)), true
 	case l.containsAggregateDescriptor(t):
@@ -5769,6 +5794,16 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			return lowerValue{type_: target, callable: callable}
 		}
 		value := l.expr(n.Args[0])
+		if types.Identical(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Args[0])), target) {
+			if !isInterfaceType(target) {
+				value.type_ = target
+			}
+			return value
+		}
+		if _, plain := types.Unalias(target).(*types.Pointer); plain && value.entity == nil && isPointerType(value.type_) {
+			value.type_ = target
+			return value
+		}
 		if value.entity != nil || l.containsEntityView(value.type_) {
 			l.errorAt(n, "EntityRef.Get views cannot be converted or stored in interfaces")
 			return zeroValue(target)
@@ -5913,6 +5948,12 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			}
 			if isPointerType(target) {
 				return lowerValue{type_: target, nilPointer: true}
+			}
+			if isInterfaceType(target) {
+				return l.newInterfaceVarValue("zero", target, n)
+			}
+			if containsResourceHandle(target) == "" && l.containsAggregateDescriptor(target) {
+				return l.newAggregateVarCell("zero", target, n)
 			}
 			if isFunctionType(target) || isInterfaceType(target) || isContainerType(target) || l.isCompileTimeOnlyValueType(target) || containsResourceHandle(target) != "" {
 				if isContainerType(target) {
@@ -6205,7 +6246,7 @@ func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path 
 				l.errorAt(n, "level global selector %s cannot be derived from %s", name, currentType)
 				return lowerValue{}, true
 			}
-			child := levelGlobalChild(declaration, record.Field(index))
+			child := levelGlobalChild(declaration, record, index)
 			if child == nil {
 				l.errorAt(n, "level global selector %s has no layout descriptor", name)
 				return lowerValue{}, true
@@ -11130,6 +11171,14 @@ func (l *lowerer) bindCase(object types.Object, value lowerValue, source ast.Exp
 	frame, name := l.frames[len(l.frames)-1], object.Name()
 	call, own := source.(*ast.CallExpr)
 	own = own && !l.pkg.TypesInfo.Types[call.Fun].IsType()
+	if target := l.resolveType(object.Type()); isInterfaceType(target) && frame.mutableValues[object] {
+		if value.interface_ == nil {
+			cell := l.newInterfaceVarValue(name, target, node)
+			l.storeDescriptor(cell, value, node)
+			frame.vars[object] = cell
+			return
+		}
+	}
 	constant := len(value.slots) != 0 && !slices.ContainsFunc(value.slots, func(slot ir.Expr) bool { _, ok := slot.(ir.Const); return !ok })
 	if (own || constant) && !frame.mutableValues[object] {
 		frame.vars[object] = value
@@ -11234,7 +11283,7 @@ func (l *lowerer) switchStmt(n *ast.SwitchStmt, label string) {
 		l.setCurrent(exit)
 		return
 	}
-	allConstant := n.Tag != nil
+	allConstant := n.Tag != nil && runtimeScalarTag(l.resolveType(l.pkg.TypesInfo.TypeOf(n.Tag)))
 	for _, raw := range n.Body.List {
 		for _, expression := range raw.(*ast.CaseClause).List {
 			if l.pkg.TypesInfo.Types[expression].Value == nil {
@@ -11247,6 +11296,9 @@ func (l *lowerer) switchStmt(n *ast.SwitchStmt, label string) {
 		return
 	}
 	value := l.materialize("switch.tag", l.expr(n.Tag), n.Tag)
+	if len(value.slots) != 1 { // The tag has been reported.
+		return
+	}
 	exit := l.newBlock()
 	term := ir.Switch{Value: value.slots[0], Default: exit.ID}
 	caseBlocks := make([]*ir.Block, len(n.Body.List))
@@ -11313,10 +11365,15 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 		defaultBlock = exit
 	}
 	var tag lowerValue
+	currentEntity := false
 	if n.Tag != nil {
-		tag = l.materialize("switch.tag", l.expr(n.Tag), n.Tag)
+		tag = l.expr(n.Tag)
+		currentEntity = tag.isCurrentEntity
+		tag = l.materialize("switch.tag", l.boxed(n.Tag, tag, l.pkg.TypesInfo.TypeOf(n.Tag)), n.Tag)
 		if tag.aggregate != nil {
 			tag = l.copyAggregate("switch.tag", tag, n.Tag)
+		} else if isPointerType(tag.type_) && tag.entity == nil && !tag.nilPointer {
+			tag = l.copyArgument("switch.tag", callArgument{value: tag}, n.Tag).value
 		}
 	}
 	for i, raw := range n.Body.List {
@@ -11327,11 +11384,16 @@ func (l *lowerer) dynamicSwitchStmt(n *ast.SwitchStmt, label string) {
 		for _, expression := range clause.List {
 			condition := l.expr(expression)
 			if n.Tag != nil {
-				if len(tag.slots) != 1 || len(condition.slots) != 1 {
-					l.errorAt(expression, "switch comparison requires scalar values")
+				target := l.resolveType(l.pkg.TypesInfo.TypeOf(n.Tag))
+				if !isInterfaceType(target) {
+					target = l.resolveType(l.pkg.TypesInfo.TypeOf(expression))
+				}
+				condition = l.boxed(expression, condition, target)
+				equal, ok := l.valueEqual(nil, l.boxed(n.Tag, tag, target), condition, expression)
+				if !ok && (currentEntity || condition.isCurrentEntity) {
+					l.reportCurrentEntityError(expression)
 					continue
 				}
-				equal, ok := l.valueEqual(nil, tag, condition, expression)
 				if !ok {
 					l.errorAt(expression, "unsupported comparison of %s", l.resolveType(tag.type_))
 					continue
@@ -11594,6 +11656,9 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		if assertion, ok := n.Rhs[0].(*ast.TypeAssertExpr); ok && assertion.Type != nil {
 			source := l.expr(assertion.X)
 			target := l.resolveType(l.pkg.TypesInfo.TypeOf(assertion.Type))
+			if isInterfaceType(target) {
+				source = l.boxed(assertion.X, source, l.pkg.TypesInfo.TypeOf(assertion.X))
+			}
 			if source.interface_ != nil {
 				value, present := l.interfaceAssertion(assertion, source, target, true, l.frames[len(l.frames)-1].checkedAsserts[assertion])
 				values = []lowerValue{l.materialize("assignment.rhs", value, assertion), present}
@@ -12747,4 +12812,20 @@ func archetypeStorageAccess(storage string, m mode.Mode, phase string) (string, 
 	default:
 		return storage, true, true
 	}
+}
+
+func runtimeScalarTag(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Kind() != types.UntypedNil
+}
+
+// boxed stores a concrete operand in an interface cell of type target.
+func (l *lowerer) boxed(e ast.Expr, v lowerValue, target types.Type) lowerValue {
+	target = l.resolveType(target)
+	if !isInterfaceType(target) || v.interface_ != nil || v.type_ == nil || isInterfaceType(v.type_) || l.pkg.TypesInfo.Types[e].IsNil() {
+		return v
+	}
+	cell := l.newDescriptorCell("interface.operand", target, e)
+	l.storeDescriptor(cell, v, e)
+	return cell
 }
