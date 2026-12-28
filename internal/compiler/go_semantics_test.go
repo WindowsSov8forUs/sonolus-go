@@ -114,6 +114,8 @@ func runSemanticsTable(t *testing.T, cases []semanticsCase) {
 					2000: make([]float64, 32),
 					4000: {999, tc.in, 0, 0, 0, 0, 0, 0},
 					4002: make([]float64, 16),
+					4102: make([]float64, 16),
+					4103: {0, 0, 0},
 				}
 				if prepIdx != nil {
 					res, err := simexec.Execute(artifacts.Play.Nodes, *prepIdx, simexec.Request{ROM: artifacts.ROM, Memory: mem})
@@ -514,6 +516,24 @@ func TestNilEntityViewGuards(t *testing.T) {
 			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\tn.Out = 0\n\tv := sonolus.EntityRef[Note]{Index: 0}.Get()\n\tv.Shared = 7\n\tfor i := 0; i < 3; i++ {\n\t\tn.Out += v.Shared\n\t\tif i == 1 {\n\t\t\tv = nil\n\t\t}\n\t}\n\tn.Out = 999\n}\n",
 			checks: RuntimeChecksNone,
 			want:   14,
+		},
+	})
+}
+
+func TestInvalidEntityRef(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:   "negative_and_out_of_bounds_matches_and_key",
+			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note,key=7\"`\n\tOut float64 `archetype:\"memory\"`\n\tIn  float64 `archetype:\"memory\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\tneg := sonolus.EntityRef[Note]{Index: n.In}\n\toob := sonolus.EntityRef[Note]{Index: 5}\n\tok := sonolus.EntityRef[Note]{Index: 0}\n\tif !sonolus.EntityRefMatches[Note](neg, false) && !sonolus.EntityRefMatches[sonolus.AnyArchetype](neg, true) &&\n\t\t!sonolus.EntityRefMatches[Note](oob, false) && !sonolus.EntityRefMatches[sonolus.AnyArchetype](oob, false) &&\n\t\tsonolus.EntityRefMatches[Note](ok, true) && sonolus.EntityRefMatches[sonolus.AnyArchetype](ok, true) {\n\t\tn.Out = neg.Key()*100 + oob.Key()*10 + ok.Key()\n\t}\n}\n",
+			in:     -1,
+			want:   -103,
+		},
+		{
+			name:   "out_of_bounds_checked_get_terminates_for_archetype_zero",
+			rawSrc: "//go:build play\n\npackage main\n\nimport (\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n)\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut    float64 `archetype:\"memory\"`\n\tIn     float64 `archetype:\"memory\"`\n\tShared float64 `archetype:\"shared\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\tn.Out = 23\n\tv := sonolus.EntityRef[Note]{Index: n.In}.Get()\n\tn.Out = v.Shared + 99\n}\n",
+			checks: RuntimeChecksTerminate,
+			in:     5,
+			want:   23,
 		},
 	})
 }

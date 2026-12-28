@@ -7038,6 +7038,28 @@ func (l *lowerer) entityViewBase(n *ast.SelectorExpr, view lowerValue, base arch
 	return lowerValue{type_: l.typeOf(n), slots: view.slots, entity: &entityReferenceValue{binding: base, origin: view.entity.origin}}
 }
 
+// entityArchetype tests the archetype of a referenced entity. present must hold
+// too: it is false for a negative index, whose info is read from entity 0. The
+// info of an index past the last entity reads as zeros, so archetype 0 also has
+// to find the index there.
+func (l *lowerer) entityArchetype(reference lowerValue, node ast.Node) (present ir.Expr, is func(id int) ir.Expr) {
+	index, stride := reference.slots[0], 3
+	if l.mode == mode.ModePreview {
+		stride = 2
+	}
+	info := func(offset int) ir.Expr {
+		at := l.pure(resource.RuntimeFunctionMax, node, index, ir.Const{})
+		return ir.Load{Place: l.memory("EntityInfo", at, stride, offset, true, false, node)}
+	}
+	return l.pure(resource.RuntimeFunctionGreaterOr, node, index, ir.Const{}), func(id int) ir.Expr {
+		matches := l.pure(resource.RuntimeFunctionEqual, node, info(1), ir.Const{Value: float64(id)})
+		if id != 0 {
+			return matches
+		}
+		return l.pure(resource.RuntimeFunctionAnd, node, matches, l.pure(resource.RuntimeFunctionEqual, node, info(0), index))
+	}
+}
+
 // guardView terminates the callback when a field of a nil entity view is used.
 func (l *lowerer) guardView(node ast.Node, view lowerValue) {
 	const message = "nil pointer dereference"
@@ -8615,12 +8637,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			l.errorAt(n, "EntityRef.Key requires a one-slot entity reference")
 			return zeroValue(l.typeOf(n))
 		}
-		stride := 3
-		if l.mode == mode.ModePreview {
-			stride = 2
-		}
-		place := l.memory("EntityInfo", args[0].slots[0], stride, 1, true, false, n)
-		actual := ir.Expr(ir.Load{Place: place})
+		present, archetype := l.entityArchetype(args[0], n)
 		key := ir.Expr(ir.Const{Value: -1})
 		candidates := make([]archetypeBinding, 0, len(l.archetypes))
 		for _, candidate := range l.archetypes {
@@ -8630,9 +8647,9 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 		}
 		sort.Slice(candidates, func(i, j int) bool { return candidates[i].id > candidates[j].id })
 		for _, candidate := range candidates {
-			matches := l.pure(resource.RuntimeFunctionEqual, n, actual, ir.Const{Value: float64(candidate.id)})
-			key = l.pure(resource.RuntimeFunctionIf, n, matches, ir.Const{Value: candidate.declaration.Key}, key)
+			key = l.pure(resource.RuntimeFunctionIf, n, archetype(candidate.id), ir.Const{Value: candidate.declaration.Key}, key)
 		}
+		key = l.pure(resource.RuntimeFunctionIf, n, present, key, ir.Const{Value: -1})
 		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{key}}
 	}
 	if operation == "entityRef.matches" {
@@ -8647,15 +8664,10 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			l.errorAt(n, "EntityRefMatches target %s is not an archetype declared in %s mode", target, l.mode)
 			return zeroValue(l.typeOf(n))
 		}
-		stride := 3
-		if l.mode == mode.ModePreview {
-			stride = 2
-		}
-		place := l.memory("EntityInfo", args[0].slots[0], stride, 1, true, false, n)
-		actual := ir.Expr(ir.Load{Place: place})
+		present, archetype := l.entityArchetype(args[0], n)
 		var strict ir.Expr = ir.Const{}
 		if exists {
-			strict = l.pure(resource.RuntimeFunctionEqual, n, actual, ir.Const{Value: float64(binding.id)})
+			strict = archetype(binding.id)
 		}
 		var derived ir.Expr = ir.Const{}
 		candidates := make([]archetypeBinding, 0, len(l.archetypes))
@@ -8668,12 +8680,12 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 				continue
 			}
 			if anyTarget {
-				derived = l.pure(resource.RuntimeFunctionOr, n, derived, l.pure(resource.RuntimeFunctionEqual, n, actual, ir.Const{Value: float64(candidate.id)}))
+				derived = l.pure(resource.RuntimeFunctionOr, n, derived, archetype(candidate.id))
 				continue
 			}
 			for _, member := range candidate.declaration.MRO {
 				if member == binding.declaration {
-					derived = l.pure(resource.RuntimeFunctionOr, n, derived, l.pure(resource.RuntimeFunctionEqual, n, actual, ir.Const{Value: float64(candidate.id)}))
+					derived = l.pure(resource.RuntimeFunctionOr, n, derived, archetype(candidate.id))
 					break
 				}
 			}
@@ -8682,6 +8694,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			strict = derived
 		}
 		result := l.pure(resource.RuntimeFunctionIf, n, args[1].slots[0], strict, derived)
+		result = l.pure(resource.RuntimeFunctionAnd, n, present, result)
 		return lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{result}}
 	}
 	if operation == "entityRef.get" || operation == "entityRef.getUnchecked" || operation == "entityRef.getAs" {
@@ -8699,12 +8712,7 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 			return zeroValue(l.typeOf(n))
 		}
 		if operation != "entityRef.getUnchecked" {
-			stride := 3
-			if l.mode == mode.ModePreview {
-				stride = 2
-			}
-			place := l.memory("EntityInfo", args[0].slots[0], stride, 1, true, false, n)
-			actual := ir.Expr(ir.Load{Place: place})
+			present, archetype := l.entityArchetype(args[0], n)
 			var matches ir.Expr = ir.Const{}
 			candidates := make([]archetypeBinding, 0, len(l.archetypes))
 			for _, candidate := range l.archetypes {
@@ -8717,12 +8725,12 @@ func (l *lowerer) resourceCall(n *ast.CallExpr, operation string, args []lowerVa
 				}
 				for _, member := range candidate.declaration.MRO {
 					if member == binding.declaration {
-						matches = l.pure(resource.RuntimeFunctionOr, n, matches, l.pure(resource.RuntimeFunctionEqual, n, actual, ir.Const{Value: float64(candidate.id)}))
+						matches = l.pure(resource.RuntimeFunctionOr, n, matches, archetype(candidate.id))
 						break
 					}
 				}
 			}
-			valid := l.pure(resource.RuntimeFunctionAnd, n, l.pure(resource.RuntimeFunctionGreaterOr, n, args[0].slots[0], ir.Const{}), matches)
+			valid := l.pure(resource.RuntimeFunctionAnd, n, present, matches)
 			l.guardWith(n, valid, "EntityRef target does not match requested archetype", false)
 		}
 		return lowerValue{
