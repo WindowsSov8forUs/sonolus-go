@@ -1,7 +1,6 @@
 package optimize
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -276,7 +275,10 @@ type jsCell struct {
 type jsAccess struct{ block, at int }
 
 func (a jsAccess) compare(b jsAccess) int {
-	return cmp.Or(cmp.Compare(a.block, b.block), cmp.Compare(a.at, b.at))
+	if a.block != b.block {
+		return a.block - b.block
+	}
+	return a.at - b.at
 }
 
 type jsPropagation struct {
@@ -287,14 +289,38 @@ type jsPropagation struct {
 	exits   bool
 	reads   [][]jsAccess // per slot, built on demand each round
 	writes  [][]jsAccess
-	dead    map[jsAccess]bool // answers of isDead
-	seen    []int             // last query that visited each block
-	live    []int             // last query whose slot is live at the block's start
-	query   int
-	effects [][]int           // per block, instructions sonolus.js moves no value across
-	moved   map[jsAccess]bool // answers of isMoved
-	settled bool              // nothing is left to fold, so isMoved may answer
-	asked   []jsAccess        // stores isMoved was needed for before that
+	effects [][]int    // per block, instructions sonolus.js moves no value across
+	settled bool       // nothing is left to fold, so isMoved may answer
+	asked   []jsAccess // stores isMoved was needed for before that
+
+	// Rebuilt with reads and writes. An answer depends on what was asked before
+	// it, because a value that depends on itself gets a temporary one: these only
+	// keep answers and never change the order of the questions.
+	first    []int          // number of the first instruction of each block
+	dead     []int8         // answers of isDead per instruction: 1 yes, -1 no
+	moved    []int8         // answers of isMoved
+	loads    [][]jsLoad     // per store, the slots its value reads
+	merged   [][]jsLoad     // per slot, the slots the values of its temporaries read
+	variable [][]bool       // per slot and write, whether it is a user variable
+	alive    [][]jsAccess   // per slot, stores to variables that isDead kept
+	kept     []bool         // whether alive and merged are known
+	source   map[[2]int]int // answers of sourceOf for the start of a block
+	loops    []int8         // answers of inLoop
+
+	reading, moving blockSearch // of readers and readOnce
+	work            []int
+}
+
+// jsLoad is a slot that the value of the store at reads.
+type jsLoad struct {
+	at   jsAccess
+	slot int
+}
+
+// blockSearch marks blocks without a new map for every search.
+type blockSearch struct {
+	seen, live []int // the last search that visited the block, or found the slot live at its start
+	query      int
 }
 
 func measurePropagationPotential(f *ir.Function) int {
@@ -348,9 +374,9 @@ func (PropagateLikeJS) Run(_ Context, f *ir.Function) error {
 		base:  make([]int, len(f.Locals)+1),
 		preds: make([][]int, len(f.Blocks)),
 		exits: hasExits(f),
-		seen:  make([]int, len(f.Blocks)),
-		live:  make([]int, len(f.Blocks)),
 	}
+	p.reading = blockSearch{seen: make([]int, len(f.Blocks)), live: make([]int, len(f.Blocks))}
+	p.moving = blockSearch{seen: make([]int, 2*len(f.Blocks)), live: make([]int, len(f.Blocks))}
 	for i, local := range f.Locals {
 		p.base[i+1] = p.base[i] + local.Slots
 	}
@@ -748,6 +774,9 @@ func (p *jsPropagation) startsAt(id int, exit *ir.Exit, preds *[]int) bool {
 // removed stores do not count; a store that only feeds itself around a loop
 // stays, as in sonolus.js.
 func (p *jsPropagation) isDead(block, at int) bool {
+	if p.reads != nil && p.dead[p.first[block]+at] != 0 {
+		return p.dead[p.first[block]+at] > 0
+	}
 	var key int
 	switch instruction := p.f.Blocks[block].Instructions[at].(type) {
 	case ir.Eval:
@@ -770,15 +799,15 @@ func (p *jsPropagation) isDead(block, at int) bool {
 	if p.reads == nil {
 		p.indexAccesses()
 	}
-	store := jsAccess{block, at}
-	dead, known := p.dead[store]
-	if !known {
-		p.dead[store] = false // reached again through its own readers: a loop
-		readers, needed := p.readers(store, key)
-		dead = !needed && !slices.ContainsFunc(readers, func(read jsAccess) bool { return !p.isDead(read.block, read.at) })
-		p.dead[store] = dead
+	id := p.first[block] + at
+	if p.dead[id] == 0 {
+		p.dead[id] = -1 // reached again through its own readers: a loop
+		readers, needed := p.readers(jsAccess{block, at}, key)
+		if !needed && !slices.ContainsFunc(readers, func(read jsAccess) bool { return !p.isDead(read.block, read.at) }) {
+			p.dead[id] = 1
+		}
 	}
-	return dead
+	return p.dead[id] > 0
 }
 
 // isMoved reports whether sonolus.js would move the value of a store to the
@@ -798,13 +827,14 @@ func (p *jsPropagation) isMoved(block, at int) bool {
 	if p.reads == nil {
 		p.indexAccesses()
 	}
-	moved, known := p.moved[store]
-	if !known {
-		p.moved[store] = false // the answer while a value depends on itself
-		moved = p.readOnce(store)
-		p.moved[store] = moved
+	id := p.first[block] + at
+	if p.moved[id] == 0 {
+		p.moved[id] = -1 // the answer while a value depends on itself
+		if p.readOnce(store) {
+			p.moved[id] = 1
+		}
 	}
-	return moved
+	return p.moved[id] > 0
 }
 
 func (p *jsPropagation) readOnce(store jsAccess) bool {
@@ -816,33 +846,35 @@ func (p *jsPropagation) readOnce(store jsAccess) bool {
 	if !ok || p.indexed[place.ID] {
 		return false
 	}
-	reads, writes := p.reads[p.slot(place)], p.writes[p.slot(place)]
+	key := p.slot(place)
+	reads, writes := p.reads[key], p.writes[key]
 	type position struct {
 		jsAccess
 		late bool // the value was read already, or an effect or change lies in between
 	}
 	var readers []jsAccess
-	once := func(changes []jsAccess) bool {
-		seen := map[position]bool{}
+	once := func(changed []int) bool {
+		p.markLive(&p.moving, reads, writes)
 		for work := []position{{jsAccess: jsAccess{store.block, store.at + 1}}}; len(work) > 0; {
 			from := work[len(work)-1]
 			work = work[:len(work)-1]
 			b := p.f.Blocks[from.block]
 			end, overwritten := jsAccess{from.block, len(b.Instructions)}, false
-			if i, _ := slices.BinarySearchFunc(writes, from.jsAccess, jsAccess.compare); i < len(writes) && writes[i].block == from.block {
+			if i := searchAccess(writes, from.jsAccess); i < len(writes) && writes[i].block == from.block {
 				end, overwritten = writes[i], true
 			}
 			effect := end.at
 			if i, _ := slices.BinarySearch(p.effects[from.block], from.at); i < len(p.effects[from.block]) {
 				effect = min(effect, p.effects[from.block][i])
 			}
-			for _, change := range changes {
-				if change.block == from.block && change.at >= from.at {
-					effect = min(effect, change.at)
+			for _, slot := range changed {
+				alive := p.alive[slot]
+				if i := searchAccess(alive, from.jsAccess); i < len(alive) && alive[i].block == from.block {
+					effect = min(effect, alive[i].at)
 				}
 			}
 			late := from.late
-			for i, _ := slices.BinarySearchFunc(reads, from.jsAccess, jsAccess.compare); i < len(reads) && reads[i].compare(end) <= 0; i++ {
+			for i := searchAccess(reads, from.jsAccess); i < len(reads) && reads[i].compare(end) <= 0; i++ {
 				if reads[i].at < len(b.Instructions) && p.isDead(reads[i].block, reads[i].at) {
 					continue
 				}
@@ -856,109 +888,186 @@ func (p *jsPropagation) readOnce(store jsAccess) bool {
 				continue
 			}
 			forEachTerminatorTarget(b.Terminator, func(target int) {
-				next := position{jsAccess{block: target}, late || effect < end.at}
-				if !seen[next] {
-					seen[next] = true
+				if p.moving.live[target] != p.moving.query {
+					return
+				}
+				next, seen := position{jsAccess{block: target}, late || effect < end.at}, &p.moving.seen[2*target]
+				if next.late {
+					seen = &p.moving.seen[2*target+1]
+				}
+				if *seen != p.moving.query {
+					*seen = p.moving.query
 					work = append(work, next)
 				}
 			})
 		}
 		return true
 	}
-	if !once(nil) || !slices.ContainsFunc(readers, func(read jsAccess) bool { return p.onlyWrite(store, read, writes) }) {
+	if !once(nil) || !slices.ContainsFunc(readers, func(read jsAccess) bool { return p.onlyWrite(store, read, key) }) {
 		return false
 	}
-	changes, self := p.changes(store, p.slot(place))
-	return once(changes) && !(self && p.inLoop(store.block))
+	changed, self := p.changes(store, key)
+	return once(changed) && !(self && p.inLoop(store.block))
 }
 
-// changes lists the stores to other variables that the value of a store uses,
+// changes lists the other variables that the value of a store uses,
 // directly, through compiler temporaries or through values moved into it, and
 // reports whether it uses the variable it is stored to. sonolus.js records what
 // a variable uses, not a store, so its other stores count as well.
-func (p *jsPropagation) changes(store jsAccess, key int) (stores []jsAccess, self bool) {
-	variable := func(w jsAccess) bool {
-		return p.f.Blocks[w.block].Instructions[w.at].(ir.Store).Place.(ir.LocalPlace).Variable
-	}
-	seen := map[int]bool{}
+func (p *jsPropagation) changes(store jsAccess, key int) (slots []int, self bool) {
+	seen := make([]bool, len(p.writes))
 	var visit func(jsAccess)
-	visit = func(at jsAccess) {
-		walkExpr(p.f.Blocks[at.block].Instructions[at.at].(ir.Store).Value, func(v ir.Expr) {
-			load, _ := v.(ir.Load)
-			place, ok := load.Place.(ir.LocalPlace)
-			if !ok || p.indexed[place.ID] || seen[p.slot(place)] {
+	var uses func(jsAccess, int)
+	uses = func(at jsAccess, slot int) {
+		if seen[slot] {
+			return
+		}
+		seen[slot] = true
+		if slot == key {
+			self = true
+			return
+		}
+		// A variable may reuse the slot of a temporary, so look at the store
+		// that is read here first.
+		source := unsearched
+		for i, w := range p.writes[slot] {
+			if p.variable[slot][i] && !p.isMoved(w.block, w.at) {
+				continue
+			}
+			if source == unsearched {
+				source = p.sourceOf(at, slot)
+			}
+			if source == i || source == noSource {
+				visit(w)
 				return
 			}
-			seen[p.slot(place)] = true
-			if p.slot(place) == key {
-				self = true
-				return
-			}
-			writes := p.writes[p.slot(place)]
-			// A variable may reuse the slot of a temporary, so look at the store
-			// that is read here first.
-			for _, w := range writes {
-				if (!variable(w) || p.isMoved(w.block, w.at)) && p.onlyWrite(w, at, writes) {
-					visit(w)
-					return
-				}
-			}
-			for _, w := range writes {
-				if !variable(w) {
-					visit(w)
-				} else if !p.isDead(w.block, w.at) {
-					stores = append(stores, w)
-				}
-			}
-		})
+		}
+		if !p.kept[slot] {
+			p.keep(slot)
+		}
+		for _, load := range p.merged[slot] {
+			uses(load.at, load.slot)
+		}
+		if len(p.alive[slot]) > 0 {
+			slots = append(slots, slot)
+		}
 	}
-	for _, w := range p.writes[key] {
-		if w == store || variable(store) && variable(w) && !p.isDead(w.block, w.at) && !p.isMoved(w.block, w.at) {
+	visit = func(at jsAccess) {
+		for _, load := range p.loads[p.first[at.block]+at.at] {
+			uses(load.at, load.slot)
+		}
+	}
+	writes, variable := p.writes[key], p.variable[key]
+	own := variable[searchAccess(writes, store)]
+	for i, w := range writes {
+		if w == store || own && variable[i] && !p.isDead(w.block, w.at) && !p.isMoved(w.block, w.at) {
 			visit(w)
 		}
 	}
-	return stores, self
+	return slots, self
+}
+
+// keep fills alive and merged. isDead never depends on isMoved, so its answers
+// are final here.
+func (p *jsPropagation) keep(slot int) {
+	seen := map[int]bool{}
+	for i, w := range p.writes[slot] {
+		if p.variable[slot][i] {
+			if !p.isDead(w.block, w.at) {
+				p.alive[slot] = append(p.alive[slot], w)
+			}
+			continue
+		}
+		for _, load := range p.loads[p.first[w.block]+w.at] {
+			if !seen[load.slot] {
+				seen[load.slot] = true
+				p.merged[slot] = append(p.merged[slot], load)
+			}
+		}
+	}
+	p.kept[slot] = true
 }
 
 // inLoop reports whether a block can run again after itself.
 func (p *jsPropagation) inLoop(block int) bool {
-	seen := map[int]bool{}
-	for work := []int{block}; len(work) > 0; {
-		id := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, prev := range p.preds[id] {
-			if prev == block {
-				return true
-			}
-			if !seen[prev] {
-				seen[prev] = true
-				work = append(work, prev)
+	if p.loops[block] == 0 {
+		p.loops[block] = -1
+		seen := make([]bool, len(p.f.Blocks))
+		for work := []int{block}; len(work) > 0 && p.loops[block] < 0; {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			for _, prev := range p.preds[id] {
+				if prev == block {
+					p.loops[block] = 1
+				}
+				if !seen[prev] {
+					seen[prev] = true
+					work = append(work, prev)
+				}
 			}
 		}
 	}
-	return false
+	return p.loops[block] > 0
 }
 
-// onlyWrite reports whether no other of the writes reaches read.
-func (p *jsPropagation) onlyWrite(store, read jsAccess, writes []jsAccess) bool {
-	seen := map[int]bool{}
-	for work := []jsAccess{read}; len(work) > 0; {
-		from := work[len(work)-1]
-		work = work[:len(work)-1]
-		if i, _ := slices.BinarySearchFunc(writes, from, jsAccess.compare); i > 0 && writes[i-1].block == from.block {
-			if writes[i-1] != store {
-				return false
-			}
-			continue
-		}
-		for _, prev := range p.preds[from.block] {
-			if !seen[prev] {
+// onlyWrite reports whether no other write of the slot reaches read.
+func (p *jsPropagation) onlyWrite(store, read jsAccess, slot int) bool {
+	source := p.sourceOf(read, slot)
+	return source == noSource || source >= 0 && p.writes[slot][source] == store
+}
+
+const (
+	noSource = -1 - iota
+	manySources
+	unsearched
+)
+
+// sourceOf returns the only write of the slot that reaches read.
+func (p *jsPropagation) sourceOf(read jsAccess, slot int) int {
+	writes := p.writes[slot]
+	if len(writes) == 1 {
+		return 0
+	}
+	if i := searchAccess(writes, read); i > 0 && writes[i-1].block == read.block {
+		return i - 1
+	}
+	source, known := p.source[[2]int{read.block, slot}]
+	if !known {
+		source = noSource
+		seen := make([]bool, len(p.f.Blocks))
+		for work := []int{read.block}; len(work) > 0 && source != manySources; {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			for _, prev := range p.preds[id] {
+				if seen[prev] {
+					continue
+				}
 				seen[prev] = true
-				work = append(work, jsAccess{prev, len(p.f.Blocks[prev].Instructions)})
+				if i := searchAccess(writes, jsAccess{block: prev + 1}); i == 0 || writes[i-1].block != prev {
+					work = append(work, prev)
+				} else if source == noSource {
+					source = i - 1
+				} else {
+					source = manySources
+				}
 			}
+		}
+		p.source[[2]int{read.block, slot}] = source
+	}
+	return source
+}
+
+func searchAccess(list []jsAccess, target jsAccess) int {
+	low, high := 0, len(list)
+	for low < high {
+		middle := (low + high) / 2
+		if list[middle].compare(target) < 0 {
+			low = middle + 1
+		} else {
+			high = middle
 		}
 	}
-	return true
+	return low
 }
 
 // jsHasEffects is expressionHasEffects by the rule of sonolus.js, where a call
@@ -986,20 +1095,19 @@ func (p *jsPropagation) slot(place ir.LocalPlace) int {
 // at store. It stops with needed as soon as anything else reads the value.
 func (p *jsPropagation) readers(store jsAccess, key int) (found []jsAccess, needed bool) {
 	reads, writes := p.reads[key], p.writes[key]
-	p.query++
-	p.markLive(reads, writes)
+	p.markLive(&p.reading, reads, writes)
 	work := []jsAccess{{store.block, store.at + 1}}
 	for left := len(reads); len(work) > 0 && left > 0; {
 		from := work[len(work)-1]
 		work = work[:len(work)-1]
 		b := p.f.Blocks[from.block]
 		end := jsAccess{from.block, len(b.Instructions)}
-		i, _ := slices.BinarySearchFunc(writes, from, jsAccess.compare)
+		i := searchAccess(writes, from)
 		overwritten := i < len(writes) && writes[i].block == from.block
 		if overwritten {
 			end = writes[i]
 		}
-		for i, _ := slices.BinarySearchFunc(reads, from, jsAccess.compare); i < len(reads) && reads[i].compare(end) <= 0; i++ {
+		for i := searchAccess(reads, from); i < len(reads) && reads[i].compare(end) <= 0; i++ {
 			if reads[i].at == len(b.Instructions) {
 				return nil, true
 			}
@@ -1014,8 +1122,8 @@ func (p *jsPropagation) readers(store jsAccess, key int) (found []jsAccess, need
 		}
 		if !overwritten {
 			forEachTerminatorTarget(b.Terminator, func(target int) {
-				if p.live[target] == p.query && p.seen[target] != p.query {
-					p.seen[target] = p.query
+				if p.reading.live[target] == p.reading.query && p.reading.seen[target] != p.reading.query {
+					p.reading.seen[target] = p.reading.query
 					work = append(work, jsAccess{block: target})
 				}
 			})
@@ -1026,14 +1134,15 @@ func (p *jsPropagation) readers(store jsAccess, key int) (found []jsAccess, need
 
 // markLive marks the blocks at whose start a slot with these reads and writes
 // is still read before it is written.
-func (p *jsPropagation) markLive(reads, writes []jsAccess) {
-	var work []int
+func (p *jsPropagation) markLive(search *blockSearch, reads, writes []jsAccess) {
+	search.query++
+	work := p.work[:0]
 	for i, read := range reads {
 		if i > 0 && reads[i-1].block == read.block {
 			continue
 		}
-		if w, _ := slices.BinarySearchFunc(writes, jsAccess{block: read.block}, jsAccess.compare); w == len(writes) || read.compare(writes[w]) <= 0 {
-			p.live[read.block] = p.query
+		if w := searchAccess(writes, jsAccess{block: read.block}); w == len(writes) || read.compare(writes[w]) <= 0 {
+			search.live[read.block] = search.query
 			work = append(work, read.block)
 		}
 	}
@@ -1041,15 +1150,16 @@ func (p *jsPropagation) markLive(reads, writes []jsAccess) {
 		id := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, from := range p.preds[id] {
-			if p.live[from] == p.query {
+			if search.live[from] == search.query {
 				continue
 			}
-			if w, _ := slices.BinarySearchFunc(writes, jsAccess{block: from}, jsAccess.compare); w == len(writes) || writes[w].block != from {
-				p.live[from] = p.query
+			if w := searchAccess(writes, jsAccess{block: from}); w == len(writes) || writes[w].block != from {
+				search.live[from] = search.query
 				work = append(work, from)
 			}
 		}
 	}
+	p.work = work
 }
 
 // indexAccesses records where every slot is read and overwritten and where
@@ -1057,9 +1167,15 @@ func (p *jsPropagation) markLive(reads, writes []jsAccess) {
 // their reads are left out.
 func (p *jsPropagation) indexAccesses() {
 	total := p.base[len(p.f.Locals)]
-	p.reads, p.writes, p.dead = make([][]jsAccess, total), make([][]jsAccess, total), map[jsAccess]bool{}
-	p.moved = map[jsAccess]bool{}
+	p.reads, p.writes, p.variable = make([][]jsAccess, total), make([][]jsAccess, total), make([][]bool, total)
+	p.alive, p.merged, p.kept = make([][]jsAccess, total), make([][]jsLoad, total), make([]bool, total)
 	p.effects = make([][]int, len(p.f.Blocks))
+	p.first, p.loops, p.source = make([]int, len(p.f.Blocks)+1), make([]int8, len(p.f.Blocks)), map[[2]int]int{}
+	for id, b := range p.f.Blocks {
+		p.first[id+1] = p.first[id] + len(b.Instructions)
+	}
+	instructions := p.first[len(p.f.Blocks)]
+	p.dead, p.moved, p.loads = make([]int8, instructions), make([]int8, instructions), make([][]jsLoad, instructions)
 	var here jsAccess
 	visit := func(e ir.Expr) {
 		walkExpr(e, func(v ir.Expr) {
@@ -1087,9 +1203,16 @@ func (p *jsPropagation) indexAccesses() {
 			switch v := instruction.(type) {
 			case ir.Store:
 				visit(v.Value)
+				walkExpr(v.Value, func(v ir.Expr) {
+					load, _ := v.(ir.Load)
+					if place, ok := load.Place.(ir.LocalPlace); ok && !p.indexed[place.ID] {
+						p.loads[p.first[id]+at] = append(p.loads[p.first[id]+at], jsLoad{here, p.slot(place)})
+					}
+				})
 				addPlaceExpressions(v.Place, visit)
 				if place, ok := v.Place.(ir.LocalPlace); ok && !p.indexed[place.ID] {
-					p.writes[p.slot(place)] = append(p.writes[p.slot(place)], here)
+					slot := p.slot(place)
+					p.writes[slot], p.variable[slot] = append(p.writes[slot], here), append(p.variable[slot], place.Variable)
 				}
 				if _, memory := v.Place.(ir.MemoryPlace); memory || jsHasEffects(v.Value) {
 					p.effects[id] = append(p.effects[id], at)
