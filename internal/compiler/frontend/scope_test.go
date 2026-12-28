@@ -415,3 +415,19 @@ func TestScopeLocalTypes(t *testing.T) {
 		},
 	})
 }
+
+func TestScopeSameTypeConversion(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runScopeRuleTable(t, []scopeRuleCase{
+		{
+			name:    "same_container_alias_conversion_clear_error",
+			src:     scopePlayProgram(sonolusImp, "type Arr = sonolus.VarArray[float64]", "v := sonolus.NewVarArray[float64](2)\nw := Arr(v)\nn.Mem = float64(w.Len())"),
+			wantErr: "VarArray[float64] cannot be converted explicitly; use the value as it is",
+		},
+		{
+			name:    "distinct_view_struct_conversion_keeps_original_message",
+			src:     scopePlayProgram(sonolusImp, "type A struct{ E *Note }\ntype B struct{ E *Note }", "a := A{E: sonolus.EntityRef[Note]{Index: 0}.Get()}\nb := B(a)\n_ = b"),
+			wantErr: "A cannot be converted to B; keep its original type",
+		},
+	})
+}

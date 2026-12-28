@@ -1464,6 +1464,10 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 				_, srcFuncArr := callableArrayType(src)
 				_, dstFuncArr := callableArrayType(dst)
 				if isContainerType(src) || isContainerType(dst) || srcFuncArr || dstFuncArr || (!isEntityViewType(src) && containsScopeEntityView(src)) || (!isEntityViewType(dst) && containsScopeEntityView(dst)) {
+					if types.Identical(src, dst) {
+						sc.l.errorAt(x, "%s cannot be converted explicitly; use the value as it is", sc.typeStr(src))
+						break
+					}
 					sc.l.errorAt(x, "%s cannot be converted to %s; keep its original type", sc.typeStr(src), sc.typeStr(dst))
 				}
 				break
