@@ -499,6 +499,12 @@ func TestViewZeroAndTypedNil(t *testing.T) {
 			checks: RuntimeChecksNone,
 			want:   6,
 		},
+		{
+			name:   "nil_view_array_field_index_only_range_runs",
+			rawSrc: "//go:build play\n\npackage main\n\nimport \"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/play\"\n\ntype Note struct {\n\tplay.Archetype `archetype:\"name=Note\"`\n\tOut float64    `archetype:\"memory\"`\n\tIn  float64    `archetype:\"memory\"`\n\tArr [3]float64 `archetype:\"shared\"`\n}\n\nfunc (n *Note) UpdateSequential() {\n\tvar v *Note\n\tn.Out = 0\n\tfor range v.Arr {\n\t\tn.Out += 10\n\t}\n\tfor i := range v.Arr {\n\t\tn.Out += float64(i + 1)\n\t}\n\tfor i, _ := range v.Arr {\n\t\tn.Out += float64(i + 100)\n\t}\n\tn.Out = 999\n}\n",
+			checks: RuntimeChecksNone,
+			want:   36,
+		},
 	})
 }
 

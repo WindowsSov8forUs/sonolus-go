@@ -12237,6 +12237,34 @@ func (l *lowerer) forLoop(n *ast.ForStmt, label string) {
 	l.setCurrent(exit)
 }
 
+// arrayWithin returns the array type t is or points to.
+func arrayWithin(t types.Type) *types.Array {
+	if t == nil {
+		return nil
+	}
+	if pointer, ok := types.Unalias(t).Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	array, _ := types.Unalias(t).Underlying().(*types.Array)
+	return array
+}
+
+// calls reports whether evaluating an expression calls a function. A conversion or a
+// call with a constant result is not a call.
+func (l *lowerer) calls(expression ast.Expr) bool {
+	found := false
+	ast.Inspect(expression, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			found = found || l.pkg.TypesInfo.Types[node].Value == nil && !l.pkg.TypesInfo.Types[node.Fun].IsType()
+		}
+		return !found
+	})
+	return found
+}
+
 func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	leave := l.enterLoop()
 	defer func() { leave() }()
@@ -12254,7 +12282,15 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 			}
 		}
 	}
+	before, evaluated := l.current(), n.Value != nil || arrayWithin(l.typeOf(n.X)) == nil || l.calls(n.X)
+	if !evaluated {
+		// Without a second variable Go only takes the length from the type.
+		l.setCurrent(l.newBlock())
+	}
 	collection := l.expr(n.X)
+	if !evaluated {
+		l.setCurrent(before)
+	}
 	if collection.type_ == nil {
 		return
 	}
