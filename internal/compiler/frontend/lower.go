@@ -1740,6 +1740,13 @@ func (l *lowerer) prepareValueParameterUsage(frame *lowerFrame, body *ast.BlockS
 					}
 				}
 			}
+		case *ast.SelectorExpr:
+			// A method with a pointer receiver takes the address of its operand.
+			if selection := frame.pkg.TypesInfo.Selections[node]; selection != nil && selection.Kind() == types.MethodVal {
+				if method, ok := selection.Obj().(*types.Func); ok && isPointerType(method.Signature().Recv().Type()) && !isPointerType(selection.Recv()) {
+					markMutable(node.X)
+				}
+			}
 		case *ast.Ident:
 			if object, ok := frame.pkg.TypesInfo.Uses[node].(*types.Var); ok {
 				frame.valueReads[object]++
@@ -5544,7 +5551,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				return nil, false
 			}
 			if symbol, exists := catalog.LookupObject(fn); exists {
-				return l.catalogCallable(symbol, nil), true
+				return l.catalogCallable(symbol, nil, fn), true
 			}
 			callable := &staticCallable{function: fn, index: selection.Index(), pkg: l.packages[fn.Pkg()], substitutions: l.callableTypeSubstitutions(fn, selector)}
 			if signature, ok := fn.Type().(*types.Signature); ok && signature.Recv() != nil {
@@ -5573,7 +5580,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				receiverValue = l.allocEntityView("bound.entity", receiverValue, selector)
 			}
 			if symbol, exists := catalog.LookupObject(fn); exists {
-				return l.catalogCallable(symbol, &callArgument{value: receiverValue}), true
+				return l.catalogCallable(symbol, &callArgument{value: receiverValue}, nil), true
 			}
 			receiver := callArgument{value: receiverValue}
 			return &staticCallable{function: fn, pkg: l.packages[fn.Pkg()], receiver: &receiver, substitutions: l.callableTypeSubstitutions(fn, selector)}, true
@@ -5612,7 +5619,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 	if symbol, exists := catalog.LookupObject(fn); exists {
 		recipe := catalog.LookupRecipe(symbol)
 		if supportsRecipe(recipe) && recipe.Kind != catalog.RecipeCompileTime && recipe.Kind != catalog.RecipeForbidden {
-			return l.catalogCallable(symbol, nil), true
+			return l.catalogCallable(symbol, nil, nil), true
 		}
 	}
 	if symbol, exists := intrinsic.LookupObject(fn); exists && symbol.Kind == intrinsic.RuntimeFunction {
@@ -5631,7 +5638,9 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 	return &staticCallable{function: fn, pkg: l.packages[fn.Pkg()], substitutions: l.callableTypeSubstitutions(fn, expr)}, true
 }
 
-func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *staticCallable {
+// catalogCallable makes a function value of a Sonolus API. A method expression
+// passes method and takes its receiver from the first argument.
+func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument, method *types.Func) *staticCallable {
 	return &staticCallable{identity: symbol.Key(), receiver: bound, intrinsic: func(call *ast.CallExpr, receiver *callArgument, args []callArgument) lowerValue {
 		if symbol.Internal {
 			l.errorAt(call, "Sonolus API %s is not part of the public callback catalog", symbol.Key())
@@ -5653,7 +5662,7 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument) *
 				l.errorAt(call, "Sonolus method expression %s requires an explicit receiver", symbol.Key())
 				return zeroValue(l.typeOf(call))
 			}
-			value := args[0].value
+			value := l.valueReceiver(call, method, args[0].value, nil)
 			actualReceiver = &value
 			args = args[1:]
 		}
@@ -6522,11 +6531,16 @@ func (l *lowerer) concreteMethod(n ast.Node, method *types.Func, value lowerValu
 	if concrete == nil {
 		return nil, value
 	}
-	receiver := l.methodReceiver(n, concrete, value, index)
-	if !isPointerType(concrete.Signature().Recv().Type()) && isPointerType(receiver.type_) && receiver.entity == nil {
-		receiver = l.adaptReceiver(n, concrete, receiver)
+	return concrete, l.valueReceiver(n, concrete, l.methodReceiver(n, concrete, value, index), index)
+}
+
+// valueReceiver gives a method with a value receiver its own copy. A longer
+// index leads to an embedded field, which methodReceiver has copied.
+func (l *lowerer) valueReceiver(n ast.Node, method *types.Func, value lowerValue, index []int) lowerValue {
+	if len(index) > 1 || value.entity != nil || value.interface_ != nil || isPointerType(method.Signature().Recv().Type()) {
+		return value
 	}
-	return concrete, receiver
+	return l.adaptReceiver(n, method, value)
 }
 
 func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lowerValue {
@@ -6579,6 +6593,14 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 		receiver.isCurrentEntityBaseVal = false
 		return receiver
 	}
+	if receiver.nilPointer {
+		l.terminateRuntime(n, "nil pointer dereference")
+		elem := l.resolveType(signature.Recv().Type())
+		if l.containsAggregateDescriptor(elem) {
+			return l.newAggregateVarCell("call.receiver", elem, n)
+		}
+		return l.allocVarZeroed("call.receiver", elem, n)
+	}
 	if pointer, ok := types.Unalias(receiver.type_).(*types.Pointer); ok {
 		if receiver.persistentPointer != nil {
 			receiver = l.loadPersistentPointer(receiver, pointer, n)
@@ -6603,7 +6625,7 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 	if receiver.aggregate != nil {
 		return l.copyAggregateVar("call.receiver", receiver, n)
 	}
-	copy := l.allocVar("call.receiver", signature.Recv().Type())
+	copy := l.allocVar("call.receiver", l.resolveType(signature.Recv().Type()))
 	l.store(copy, receiver, n)
 	return copy
 }
@@ -8072,6 +8094,7 @@ func (l *lowerer) guard(n ast.Node, condition ir.Expr) {
 func (l *lowerer) terminateRuntime(n ast.Node, message string) {
 	l.notifyRuntime(n, message)
 	_ = l.builder.MarkUnreachable()
+	l.setCurrent(l.newBlock())
 }
 
 func (l *lowerer) notifyRuntime(n ast.Node, message string) {
@@ -9583,9 +9606,10 @@ func (l *lowerer) inlineStaticCallable(call *ast.CallExpr, callable *staticCalla
 	}
 	if callable.function != nil {
 		if callable.receiver != nil {
-			args = append([]callArgument{*callable.receiver}, args...)
+			receiver := l.valueReceiver(call, callable.function, callable.receiver.value, nil)
+			args = append([]callArgument{{value: receiver}}, args...)
 		} else if callable.index != nil && len(args) != 0 {
-			receiver := l.methodReceiver(call, callable.function, args[0].value, callable.index)
+			receiver := l.valueReceiver(call, callable.function, l.methodReceiver(call, callable.function, args[0].value, callable.index), callable.index)
 			args = append([]callArgument{{value: receiver}}, args[1:]...)
 		}
 		return l.inlineCallArgumentsAs(call, callable.function, args, callable.resultType)

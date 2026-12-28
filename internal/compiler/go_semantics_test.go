@@ -380,3 +380,45 @@ func TestGenericSubstitutions(t *testing.T) {
 		},
 	})
 }
+
+func TestValueReceiverCopies(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "method_value_and_method_expr_isolate_copy",
+			imports: sonolusImp,
+			top:     "type Box struct{ X float64 }\nfunc (b Box) Bump() float64 { b.X += 10; return b.X }",
+			body:    "b := Box{X: n.In}\nf := b.Bump\nb.X = 50\na := f()\nc := f()\nd := Box.Bump(b)\ne := (*Box).Bump(&b)\nv := sonolus.Vec2{X: 2, Y: 3}\nw := (*sonolus.Vec2).Add(&v, sonolus.Vec2{X: 4, Y: 5})\nn.Out = a + c + d + e + b.X + w.X",
+			in:      3,
+			want:    202,
+		},
+		{
+			name: "generic_constraint_value_arg_isolates_copy",
+			top:  "type Bumper interface{ Bump() float64 }\ntype Box struct{ X float64 }\nfunc (b Box) Bump() float64 { b.X += 10; return b.X }\nfunc runBump[T Bumper](v T) float64 { return v.Bump() + v.Bump() }",
+			body: "b := Box{X: n.In}\ngot := runBump(b)\nn.Out = got*100 + b.X",
+			in:   4,
+			want: 2804,
+		},
+		{
+			name: "const_arg_value_param_mutated_via_ptr_method",
+			top:  "type Box struct{ X float64 }\nfunc (b *Box) Add(d float64) { b.X += d }\nfunc calc(b Box) float64 { b.Add(7); return b.X }",
+			body: "n.Out = calc(Box{X: 5}) + n.In",
+			in:   2,
+			want: 14,
+		},
+		{
+			name:   "nil_ptr_direct_value_recv_terminates",
+			top:    "type Box struct{ X float64 }\nfunc (b Box) Bump() float64 { b.X += 1; return b.X }",
+			body:   "n.Out = 31\n_ = (*Box)(nil).Bump()\nn.Out = 99",
+			checks: RuntimeChecksNone,
+			want:   31,
+		},
+		{
+			name:   "nil_ptr_method_expr_mutating_value_recv_terminates",
+			top:    "type Box struct{ X float64 }\nfunc (b Box) Bump() float64 { b.X += 1; return b.X }",
+			body:   "n.Out = 37\n_ = (*Box).Bump(nil)\nn.Out = 99",
+			checks: RuntimeChecksNone,
+			want:   37,
+		},
+	})
+}
