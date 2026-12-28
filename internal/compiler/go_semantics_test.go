@@ -315,3 +315,14 @@ func TestInterfaceComparison(t *testing.T) {
 		},
 	})
 }
+
+func TestTypeSwitchCopies(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "typeswitch_multi_case_label_and_defer",
+			body: "n.Out = 0\nvar g any = int(4)\nif n.In > 10 {\n\tg = n.In\n}\nfunc() {\n\tswitch v := g.(type) {\n\tcase float64, int:\n\t\t_ = v\n\t\tz := n.In + 1\n\t\tdefer func(a float64) { n.Out = n.Out*10 + a }(z)\n\tL:\n\t\tfor i := 0; i < 3; i++ {\n\t\t\tif i == 1 {\n\t\t\t\tbreak L\n\t\t\t}\n\t\t\tn.Out += 1\n\t\t}\n\t\tdefer func(b float64) { n.Out = n.Out*10 + b }(z + 2)\n\t}\n}()",
+			in:   2,
+			want: 153,
+		},
+	})
+}

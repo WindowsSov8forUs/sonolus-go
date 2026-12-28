@@ -1484,8 +1484,12 @@ type lowerFrame struct {
 }
 
 type deferredCall struct {
-	active   lowerValue
+	active   lowerValue // 0 when unregistered, or the 1-based target index to invoke
 	repeated bool
+	targets  []deferredTarget // multiple entries when a statement is lowered per type-switch branch
+}
+
+type deferredTarget struct {
 	call     *ast.CallExpr
 	callable *staticCallable
 	args     []callArgument
@@ -1880,22 +1884,34 @@ func (l *lowerer) deferredCall(statement *ast.DeferStmt) (*lowerFrame, *deferred
 func (l *lowerer) runDeferredCalls(frame *lowerFrame) {
 	for index := len(frame.deferOrder) - 1; index >= 0; index-- {
 		deferred := frame.deferOrder[index]
-		if deferred.callable == nil {
+		if len(deferred.targets) == 0 {
 			continue
 		}
-		invoke, next := l.newBlock(), l.newBlock()
-		_ = l.builder.Branch(deferred.active.slots[0], invoke, next)
-		l.setCurrent(invoke)
-		previous := l.pkg
-		l.pkg = deferred.pkg
-		value := l.inlineStaticCallable(deferred.call, deferred.callable, deferred.args)
-		l.pkg = previous
-		for _, expression := range value.slots {
-			if call, ok := expression.(ir.RuntimeCall); ok && !call.Pure {
-				_ = l.builder.Eval(expression)
-			}
+		next := l.newBlock()
+		blocks := make([]*ir.Block, len(deferred.targets))
+		cases := make([]ir.SwitchCase, len(deferred.targets))
+		for i := range blocks {
+			blocks[i] = l.newBlock()
+			cases[i] = ir.SwitchCase{Value: float64(i + 1), Target: blocks[i].ID}
 		}
-		l.jump(next)
+		if len(blocks) == 1 {
+			_ = l.builder.Branch(deferred.active.slots[0], blocks[0], next)
+		} else {
+			_ = l.builder.Switch(deferred.active.slots[0], cases, next)
+		}
+		for i, target := range deferred.targets {
+			l.setCurrent(blocks[i])
+			previous := l.pkg
+			l.pkg = target.pkg
+			value := l.inlineStaticCallable(target.call, target.callable, target.args)
+			l.pkg = previous
+			for _, expression := range value.slots {
+				if call, ok := expression.(ir.RuntimeCall); ok && !call.Pure {
+					_ = l.builder.Eval(expression)
+				}
+			}
+			l.jump(next)
+		}
 		l.setCurrent(next)
 	}
 }
@@ -10880,14 +10896,17 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 			l.errorAt(n.Call.Fun, "defer requires a statically finite callable target")
 			return
 		}
-		deferred.call = n.Call
-		deferred.callable = l.newCallableCell("defer.target", callable, n.Call.Fun)
-		deferred.args = l.userCallArguments(n.Call, nil)
-		for index, argument := range deferred.args {
-			deferred.args[index] = l.copyArgument("defer.argument", argument, n.Call)
+		target := deferredTarget{
+			call:     n.Call,
+			callable: l.newCallableCell("defer.target", callable, n.Call.Fun),
+			args:     l.userCallArguments(n.Call, nil),
+			pkg:      l.pkg,
 		}
-		deferred.pkg = l.pkg
-		l.store(deferred.active, scalarValue(ir.Const{Value: 1}, types.Typ[types.Bool]), n)
+		for index, argument := range target.args {
+			target.args[index] = l.copyArgument("defer.argument", argument, n.Call)
+		}
+		deferred.targets = append(deferred.targets, target)
+		l.store(deferred.active, scalarValue(ir.Const{Value: float64(len(deferred.targets))}, types.Typ[types.Bool]), n)
 	case *ast.ReturnStmt:
 		frame := l.frames[len(l.frames)-1]
 		l.storeReturn(frame, n)
@@ -11111,7 +11130,9 @@ func (l *lowerer) typeSwitchStmt(statement *ast.TypeSwitchStmt, label string) {
 					l.bindCase(implicit, value, assertion.X, selected)
 				}
 				l.breaks = append(l.breaks, exit)
+				restore := l.renewGotoTargets(l.frames[len(l.frames)-1], &ast.BlockStmt{List: selected.Body})
 				l.dynamic(func() { l.stmts(selected.Body) })
+				restore()
 				l.breaks = l.breaks[:len(l.breaks)-1]
 			}
 			l.jump(exit)
