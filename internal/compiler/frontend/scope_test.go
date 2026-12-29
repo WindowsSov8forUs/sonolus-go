@@ -341,11 +341,6 @@ func TestScopeRules(t *testing.T) {
 		},
 		// Limit 8
 		{
-			name:    "lim8_bad",
-			src:     scopePlayProgram("", "type R interface{ Read() float64 }", "var r R\nn.Mem = r.Read()"),
-			wantErr: "method called on an interface that is always nil",
-		},
-		{
 			name: "lim8_ok",
 			src:  scopePlayProgram("", "type R interface{ Read() float64 }\ntype V float64\nfunc (v V) Read() float64 { return float64(v) }", "var r R = V(3)\nn.Mem = r.Read()"),
 		},

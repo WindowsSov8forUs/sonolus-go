@@ -2029,14 +2029,6 @@ func scopeContainerClearError() string {
 	return "a container cannot be cleared by assignment; call Clear() on the container, or assign a container created with NewVarArray, NewArrayMap, or NewArraySet"
 }
 
-// nilInterfaceCall reports a method call on an interface that is always nil, unless an earlier error may be why it is.
-func (l *lowerer) nilInterfaceCall(call *ast.CallExpr) lowerValue {
-	if len(l.errs) == 0 {
-		l.errorAt(call, "method called on an interface that is always nil")
-	}
-	return l.placeholderValue(l.typeOf(call), call)
-}
-
 func scopeMultiFunctionAssignError() string {
 	return "a statement that declares or assigns a function must have only one variable; split it"
 }

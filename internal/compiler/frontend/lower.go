@@ -4393,8 +4393,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return zeroValue(l.typeOf(n))
 		}
 		if v.nilPointer {
-			l.terminateRuntime(n, "nil pointer dereference")
-			return zeroValue(pointer.Elem())
+			return l.panics(n, "nil pointer dereference", pointer.Elem())
 		}
 		if v.pointer != nil {
 			return l.loadPointer(v, pointer, n)
@@ -4710,8 +4709,10 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return result
 		}
 		if value.type_ == nil || target == nil || (!types.AssignableTo(value.type_, target) && !types.Identical(value.type_, target)) {
-			l.errorAt(n, "static type assertion from %s to %s cannot succeed", value.type_, target)
-			return zeroValue(target)
+			if value.type_ == nil || target == nil {
+				return zeroValue(target)
+			}
+			return l.panics(n, fmt.Sprintf("type assertion from %s to %s failed", value.type_, target), target)
 		}
 		value.type_ = target
 		return value
@@ -4727,13 +4728,7 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 		base = *base.variadic.array
 	}
 	if pointer, ok := types.Unalias(base.type_).(*types.Pointer); ok && base.nilPointer {
-		l.terminateRuntime(n, "nil pointer dereference")
-		elem := l.resolveType(pointer.Elem())
-		if l.containsAggregateDescriptor(elem) {
-			base = l.newAggregateVarCell("nil.array", elem, n)
-		} else {
-			base = l.allocVarZeroed("nil.array", elem, n)
-		}
+		return l.panics(n, "nil pointer dereference", l.typeOf(n))
 	} else if ok && base.aggregatePointer != nil {
 		base = l.loadAggregatePointer(base, pointer, n)
 	} else if ok && base.persistentPointer != nil {
@@ -4755,8 +4750,7 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 		}
 		position := int(constantIndex.Value)
 		if float64(position) != constantIndex.Value || position < 0 || position >= len(base.aggregate.fields) {
-			l.errorAt(n.Index, "array index is out of bounds")
-			return zeroValue(array.Elem())
+			return l.panics(n.Index, "array index is out of bounds", array.Elem())
 		}
 		result := base.aggregate.fields[position]
 		if base.aggregateLoad != nil {
@@ -4777,8 +4771,8 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 		if constantIndex, constantOK := index.slots[0].(ir.Const); constantOK {
 			position := int(constantIndex.Value)
 			if float64(position) != constantIndex.Value || position < 0 || position >= len(base.callableArray.elements) {
-				l.errorAt(n.Index, "callable array index is out of bounds")
-				return lowerValue{}
+				l.terminateRuntime(n.Index, "array index is out of bounds")
+				return lowerValue{type_: base.callableArray.element, callable: nilCallable()}
 			}
 			return lowerValue{type_: base.callableArray.element, callable: base.callableArray.elements[position]}
 		}
@@ -4799,8 +4793,7 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 		if constant, ok := index.slots[0].(ir.Const); ok {
 			position := int(constant.Value)
 			if position < 0 || position >= len(global.declaration.Elements) {
-				l.errorAt(n, "array index is out of bounds")
-				return lowerValue{}
+				return l.panics(n, "array index is out of bounds", array.Elem())
 			}
 			element := global.declaration.Elements[position]
 			baseExpr := global.base
@@ -4852,8 +4845,7 @@ func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
 		size := handleSize
 		start := int(c.Value) * size
 		if start < 0 || int(c.Value) >= int(arr.Len()) {
-			l.errorAt(n, "array index is out of bounds")
-			return lowerValue{}
+			return l.panics(n, "array index is out of bounds", arr.Elem())
 		}
 		if base.stream != nil {
 			stream := indexedStreamValue(l, n, base.stream, arr.Elem(), ir.Const{Value: float64(start)})
@@ -5524,14 +5516,14 @@ func (l *lowerer) indexVariadic(n *ast.IndexExpr, base, index lowerValue) lowerV
 		if constantIndex, ok := index.slots[0].(ir.Const); ok {
 			i := int(constantIndex.Value)
 			if float64(i) != constantIndex.Value || i < 0 || i >= len(callables) {
-				l.errorAt(n.Index, "variadic index is out of bounds")
-				return lowerValue{}
+				l.terminateRuntime(n.Index, "variadic index is out of bounds")
+				return lowerValue{type_: base.variadic.element, callable: nilCallable()}
 			}
 			return lowerValue{type_: base.variadic.element, callable: callables[i]}
 		}
 		if len(callables) == 0 {
-			l.errorAt(n.Index, "cannot dynamically index an empty variadic parameter")
-			return lowerValue{}
+			l.terminateRuntime(n.Index, "variadic index is out of bounds")
+			return lowerValue{type_: base.variadic.element, callable: nilCallable()}
 		}
 		index = l.materialize("variadic.callable.index", index, n.Index)
 		inBounds := l.pure(resource.RuntimeFunctionAnd, n,
@@ -5543,14 +5535,12 @@ func (l *lowerer) indexVariadic(n *ast.IndexExpr, base, index lowerValue) lowerV
 	if constantIndex, ok := index.slots[0].(ir.Const); ok {
 		i := int(constantIndex.Value)
 		if float64(i) != constantIndex.Value || i < 0 || i >= len(elements) {
-			l.errorAt(n.Index, "variadic index is out of bounds")
-			return zeroValue(l.typeOf(n))
+			return l.panics(n.Index, "variadic index is out of bounds", base.variadic.element)
 		}
 		return elements[i]
 	}
 	if len(elements) == 0 {
-		l.errorAt(n.Index, "cannot dynamically index an empty variadic parameter")
-		return zeroValue(l.typeOf(n))
+		return l.panics(n.Index, "variadic index is out of bounds", base.variadic.element)
 	}
 	index = l.materialize("variadic.index", index, n.Index)
 	inBounds := l.pure(resource.RuntimeFunctionAnd, n,
@@ -5661,9 +5651,13 @@ func calledFunc(pkg *packages.Package, call *ast.CallExpr) *types.Func {
 	return fn
 }
 
+func nilCallable() *staticCallable {
+	return &staticCallable{finiteVariant: finiteVariant[*staticCallable]{tag: scalarValue(ir.Const{Value: -1}, types.Typ[types.Int])}, frozenTag: true}
+}
+
 func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 	if l.pkg.TypesInfo.Types[expr].IsNil() {
-		return &staticCallable{finiteVariant: finiteVariant[*staticCallable]{tag: scalarValue(ir.Const{Value: -1}, types.Typ[types.Int])}, frozenTag: true}, true
+		return nilCallable(), true
 	}
 	if literal, ok := expr.(*ast.FuncLit); ok {
 		captures, callables := l.captureBindings(literal)
@@ -6387,14 +6381,17 @@ func (l *lowerer) callConcreteMethod(call *ast.CallExpr, method *types.Func, val
 }
 
 func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *types.Func, value lowerValue, args []callArgument) lowerValue {
-	variant := value.interface_
+	variant, resultType := value.interface_, l.typeOf(call)
 	if value.poisoned || (variant != nil && variant.poisoned) {
-		return l.placeholderValue(l.typeOf(call), call)
+		return l.placeholderValue(resultType, call)
 	}
-	if variant == nil || len(variant.tag.slots) != 1 || len(variant.targets(l, call)) == 0 {
+	if variant == nil || len(variant.tag.slots) != 1 {
+		l.errorAt(call, "static interface variant has no alternatives")
+		return zeroValue(resultType)
+	}
+	if len(variant.targets(l, call)) == 0 {
 		return l.nilInterfaceCall(call)
 	}
-	resultType := l.typeOf(call)
 	var result lowerValue
 	if resultType != nil {
 		result = l.newDescriptorCell("interface.call.result", resultType, call)
@@ -6426,8 +6423,7 @@ func (l *lowerer) inlineInterfaceMethodAlternatives(call *ast.CallExpr, method *
 // when base has none.
 func (l *lowerer) describedField(n ast.Node, name string, base lowerValue, path []int, field types.Type) (lowerValue, bool) {
 	if base.nilPointer {
-		l.terminateRuntime(n, "nil pointer dereference")
-		return l.zeroOf(field, n), true
+		return l.panics(n, "nil pointer dereference", field), true
 	}
 	if base.persistentPointer != nil {
 		pointer, ok := types.Unalias(base.type_).(*types.Pointer)
@@ -6709,6 +6705,9 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 		return l.materializeVar("call.receiver", receiver, n)
 	}
 	declared := types.Unalias(signature.Recv().Type())
+	if receiver.nilPointer && !isPointerType(declared) {
+		return l.panics(n, "nil pointer dereference", l.resolveType(declared))
+	}
 	if pointer, ok := declared.(*types.Pointer); ok {
 		wasCurrent := (receiver.isCurrentEntity || receiver.isCurrentEntityBaseVal) && isArchetypeStruct(pointer.Elem())
 		if _, alreadyPointer := types.Unalias(receiver.type_).(*types.Pointer); !alreadyPointer {
@@ -6732,14 +6731,6 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 		receiver.isCurrentEntity = wasCurrent
 		receiver.isCurrentEntityBaseVal = false
 		return receiver
-	}
-	if receiver.nilPointer {
-		l.terminateRuntime(n, "nil pointer dereference")
-		elem := l.resolveType(signature.Recv().Type())
-		if l.containsAggregateDescriptor(elem) {
-			return l.newAggregateVarCell("call.receiver", elem, n)
-		}
-		return l.allocVarZeroed("call.receiver", elem, n)
 	}
 	if pointer, ok := types.Unalias(receiver.type_).(*types.Pointer); ok {
 		if receiver.persistentPointer != nil {
@@ -8298,6 +8289,27 @@ func (l *lowerer) terminateRuntime(n ast.Node, message string) {
 	l.setCurrent(l.newBlock())
 }
 
+// panics ends the callback at node, which only panics in Go, and may be behind a
+// check that keeps it from running. The result, of type t, is for the code after it.
+func (l *lowerer) panics(node ast.Node, message string, t types.Type) lowerValue {
+	l.terminateRuntime(node, message)
+	value := l.zeroOf(t, node)
+	if len(value.places) == 0 && len(value.slots) != 0 && value.entity == nil {
+		return l.allocZeroed("unreached", t, node)
+	}
+	return value
+}
+
+// nilInterfaceCall is a method call on an interface that is always nil.
+func (l *lowerer) nilInterfaceCall(call *ast.CallExpr) lowerValue {
+	const message = "nil interface method call"
+	if t := l.typeOf(call); t != nil {
+		return l.panics(call, message, t)
+	}
+	l.terminateRuntime(call, message)
+	return lowerValue{}
+}
+
 func (l *lowerer) notifyRuntime(n ast.Node, message string) {
 	if l.checks == RuntimeChecksNotify {
 		log := l.builder.RuntimeCall(resource.RuntimeFunctionDebugLog, []ir.Expr{ir.Const{}}, ir.Type{Name: "void"}, false, sourcePos(l.pkg, n.Pos()))
@@ -8313,7 +8325,9 @@ func (l *lowerer) guardWith(n ast.Node, condition ir.Expr, message string, requi
 		if value.Value != 0 {
 			return
 		}
-		l.errorAt(n, "%s", message)
+		if l.checks != RuntimeChecksNone || required {
+			l.terminateRuntime(n, message)
+		}
 		return
 	}
 	if l.checks == RuntimeChecksNone && !required {

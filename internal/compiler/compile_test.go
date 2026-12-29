@@ -1600,7 +1600,6 @@ func TestParseDeclarationsRejectsInvalidStaticDSL(t *testing.T) {
 		{"./testdata/invalidpackagearray", "package static values are immutable in callbacks"},
 		{"./testdata/invalidcurrententityref", "is not a base of current archetype"},
 		{"./testdata/invalidarchetypeid", "is abstract and has no runtime ID"},
-		{"./testdata/invalidnilinterface", "method called on an interface that is always nil"},
 		{"./testdata/invalidspreadfunction", "a function with several results cannot return"},
 	}
 	for _, test := range tests {

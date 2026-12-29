@@ -557,3 +557,36 @@ func TestUnreachableStatements(t *testing.T) {
 		},
 	})
 }
+
+func TestCompileTimeKnownPanicsTerminate(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "untaken_known_failures_compile",
+			top:  "type R interface{ Read() float64 }\nfunc emptyVar(xs ...float64) float64 {\n\tif false { return xs[0] }\n\treturn 4\n}",
+			body: "var r R\nvar p *float64\nif n.In < 0 {\n\tn.Out = r.Read() + *p + any(1.0).(Note).Out\n}\nn.Out = n.In + emptyVar()",
+			in:   5,
+			want: 9,
+		},
+		{
+			name: "nil_interface_call_terminates_preserving_prior_write",
+			top:  "type R interface{ Read() float64 }",
+			body: "var r R\nn.Out = 21\nn.Out = r.Read() + 99",
+			in:   3,
+			want: 21,
+		},
+		{
+			name:   "failed_type_assertion_terminates_when_checked",
+			body:   "n.Out = 34\nn.Out = float64(any(n.In).(int)) + 99",
+			checks: RuntimeChecksTerminate,
+			in:     3,
+			want:   34,
+		},
+		{
+			name: "nil_pointer_field_store_terminates_preserving_prior_write",
+			top:  "type O struct{ X float64 }",
+			body: "n.Out = 19\n(*O)(nil).X = 5\nn.Out = 99",
+			in:   0,
+			want: 19,
+		},
+	})
+}
