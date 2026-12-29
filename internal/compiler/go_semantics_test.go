@@ -679,3 +679,15 @@ func TestMinMaxVariadicArities(t *testing.T) {
 		},
 	})
 }
+
+func TestRangeOverInt64(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "int64_and_named_int64_loop_var_type",
+			top:  "type Span int64\nfunc takeSpan(s Span) float64 { return float64(s) }",
+			body: "var sum int64\nfor i := range int64(4) {\n\tsum += i\n}\nacc := 0.0\nfor k := range Span(3) {\n\tacc += takeSpan(k)\n}\nfor range Span(-2) {\n\tacc += 100\n}\nn.Out = float64(sum)*10 + acc",
+			in:   0,
+			want: 63,
+		},
+	})
+}

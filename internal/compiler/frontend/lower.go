@@ -12515,7 +12515,7 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 		l.rangeFunc(n, label, callable)
 		return
 	}
-	if basic, ok := types.Unalias(collection.type_).Underlying().(*types.Basic); ok && basic.Kind() == types.Int {
+	if kind, ok := runtimeBasicKind(collection.type_); ok && isRuntimeIntegerKind(kind) {
 		l.integerRangeStmt(n, collection, label)
 		return
 	}
@@ -12534,7 +12534,7 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 			l.errorAt(n.X, "%s", msg)
 			return
 		}
-		l.errorAt(n.X, "range is only supported for int values, fixed arrays or pointers to fixed arrays, variadic parameters, and catalog containers")
+		l.errorAt(n.X, "range is only supported for integers, fixed arrays or pointers to fixed arrays, variadic parameters, and catalog containers")
 		return
 	}
 	unroll := collection.container == nil && collection.stream == nil && !inMemory(collection)
@@ -12774,8 +12774,8 @@ func (l *lowerer) integerRangeStmt(n *ast.RangeStmt, length lowerValue, label st
 }
 
 func (l *lowerer) integerLoop(n *ast.RangeStmt, length lowerValue, label string) {
-	index := l.alloc("range.index", types.Typ[types.Int])
-	l.store(index, lowerValue{type_: types.Typ[types.Int], slots: []ir.Expr{ir.Const{}}}, n)
+	index := l.alloc("range.index", length.type_)
+	l.store(index, lowerValue{type_: length.type_, slots: []ir.Expr{ir.Const{}}}, n)
 	header, body, post, exit := l.newBlock(), l.newBlock(), l.newBlock(), l.newBlock()
 	restoreLabel := l.pushLabel(label, exit, post)
 	defer restoreLabel()
@@ -12790,7 +12790,7 @@ func (l *lowerer) integerLoop(n *ast.RangeStmt, length lowerValue, label string)
 	l.dynamic(func() { l.stmts(n.Body.List) })
 	l.jump(post)
 	l.setCurrent(post)
-	next := lowerValue{type_: types.Typ[types.Int], slots: []ir.Expr{ir.RuntimeCall{Function: resource.RuntimeFunctionAdd, Args: []ir.Expr{index.slots[0], ir.Const{Value: 1}}, Result: irTypeOf(types.Typ[types.Int]), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}}}
+	next := lowerValue{type_: length.type_, slots: []ir.Expr{ir.RuntimeCall{Function: resource.RuntimeFunctionAdd, Args: []ir.Expr{index.slots[0], ir.Const{Value: 1}}, Result: irTypeOf(length.type_), Pure: true, Pos: sourcePos(l.pkg, n.Pos())}}}
 	l.store(index, next, n)
 	l.jump(header)
 	l.breaks = l.breaks[:len(l.breaks)-1]
