@@ -391,8 +391,58 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 		}
 		return l.placeholderValue(target, node), true
 	}
+	if node == l.addressRoot && len(value.slots) > 0 {
+		// Each address calculation materializes a fresh local. Retain the source
+		// variable so that equal addresses compare equal through any alias.
+		local := l.allocVar(variable.Name(), target)
+		l.store(local, value, node)
+		if l.staticLocals == nil {
+			l.staticLocals = map[int]*types.Var{}
+		}
+		l.staticLocals[local.places[0].(ir.LocalPlace).ID] = variable
+		return local, true
+	}
 	value.immutablePackage = true
 	return value, true
+}
+
+// addressOperand includes implicit address-taking for pointer receivers.
+func (l *lowerer) addressOperand(expr ast.Expr) lowerValue {
+	root := expr
+walk:
+	for {
+		switch v := root.(type) {
+		case *ast.SelectorExpr:
+			if l.pkg.TypesInfo.Selections[v] == nil {
+				break walk
+			}
+			root = v.X
+		case *ast.IndexExpr:
+			root = v.X
+		default:
+			break walk
+		}
+	}
+	prev := l.addressRoot
+	l.addressRoot = root
+	value := l.operand(expr)
+	l.addressRoot = prev
+	return value
+}
+
+const immutablePackageError = "package static values are immutable in callbacks; copy the value to a local variable or use level storage"
+
+func (l *lowerer) staticDestination(places []ir.Place) bool {
+	if len(l.staticLocals) == 0 || len(places) == 0 {
+		return false
+	}
+	switch p := places[0].(type) {
+	case ir.LocalPlace:
+		return l.staticLocals[p.ID] != nil
+	case ir.IndexedLocalPlace:
+		return l.staticLocals[p.ID] != nil
+	}
+	return false
 }
 
 // indexArithmeticConstantArray indexes a non-addressable array of one-slot
@@ -446,8 +496,8 @@ func (l *lowerer) indexImmutablePackageArray(base lowerValue, array *types.Array
 	elementType := array.Elem()
 	elementSlots := l.runtimeTypeOf(types.NewArray(elementType, 1)).Slots
 	result := l.allocZeroed("package.array.value", elementType, node)
-	result.immutablePackage = true
 	if elementSlots == 0 {
+		result.immutablePackage = true
 		return result
 	}
 	merge, invalid := l.newBlock(), l.newBlock()
@@ -467,6 +517,7 @@ func (l *lowerer) indexImmutablePackageArray(base lowerValue, array *types.Array
 	l.setCurrent(invalid)
 	_ = l.builder.MarkUnreachable()
 	l.setCurrent(merge)
+	result.immutablePackage = true
 	if binding, exists := l.entityBinding(elementType); exists {
 		result.entity = &entityReferenceValue{binding: binding}
 	}
@@ -1537,6 +1588,9 @@ type labeledTargets struct {
 }
 
 type lowerer struct {
+	addressRoot  ast.Expr
+	staticLocals map[int]*types.Var
+	staticWrites []targetUse
 	// entityBaseUses marks embedded archetype base selections (view.Base)
 	// whose parent addresses them or selects a field (entityViewBase).
 	entityBaseUses            map[*ast.SelectorExpr]bool
@@ -3799,6 +3853,14 @@ func (l *lowerer) lookup(obj types.Object) (lowerValue, bool) {
 }
 
 func (l *lowerer) store(dst, src lowerValue, node ast.Node) {
+	if dst.immutablePackage {
+		l.errorAt(node, immutablePackageError)
+		return
+	}
+	if l.staticDestination(dst.places) {
+		l.writeStatic(node)
+		return
+	}
 	if dst.pointerLoad != nil {
 		l.storePointerLoad(dst.pointerLoad, src, node)
 		return
@@ -3849,6 +3911,10 @@ func (l *lowerer) storePointerLoad(load *pointerLoad, src lowerValue, node ast.N
 	l.dispatchPointer(load.pointer, node, func(target []ir.Place) {
 		places, ok := l.pointerLoadPlaces(load, target, node)
 		if !ok || len(places) == 0 {
+			return
+		}
+		if l.staticDestination(places) {
+			l.writeStatic(node)
 			return
 		}
 		if err := l.builder.Store(places, ir.Value{Type: l.runtimeTypeOf(src.type_), Slots: src.slots}, sourcePos(l.pkg, node.Pos())); err != nil {
@@ -4431,7 +4497,7 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		upcast := n.Op == token.AND && l.markEntityBaseUse(n.X)
 		lowerOperand := l.expr
 		if n.Op == token.AND {
-			lowerOperand = l.operand
+			lowerOperand = l.addressOperand
 		}
 		v := lowerOperand(n.X)
 		if v.entity != nil && upcast && len(v.slots) == 1 {
@@ -6844,12 +6910,15 @@ func (l *lowerer) callReceiver(selector *ast.SelectorExpr, fn *types.Func) lower
 		return l.placeholderValue(t, selector)
 	}
 	if index := l.pkg.TypesInfo.Selections[selector].Index(); len(index) > 1 {
+		if isPointerType(fn.Signature().Recv().Type()) && !isPointerType(l.typeOf(selector.X)) {
+			return l.methodReceiver(selector, fn, l.addressOperand(selector.X), index)
+		}
 		return l.methodReceiver(selector, fn, l.base(selector.X), index)
 	}
 	signature, _ := fn.Type().(*types.Signature)
 	lowerReceiver := l.expr
 	if signature != nil && signature.Recv() != nil && isPointerType(signature.Recv().Type()) && !isPointerType(l.typeOf(selector.X)) {
-		lowerReceiver = l.operand
+		lowerReceiver = l.addressOperand
 	}
 	return l.adaptReceiver(selector.X, fn, lowerReceiver(selector.X))
 }
@@ -7107,7 +7176,7 @@ func (l *lowerer) materializeAddressableAs(name string, value lowerValue, node a
 }
 
 func (l *lowerer) ensureAssignable(value lowerValue, expression ast.Expr) lowerValue {
-	if len(value.places) != 0 {
+	if value.immutablePackage || len(value.places) != 0 {
 		return value
 	}
 	identifier, ok := expression.(*ast.Ident)
@@ -12325,7 +12394,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			destinations[i] = l.operand(lhs)
 		}
 		if destinations[i].immutablePackage {
-			l.errorAt(lhs, "package static values are immutable in callbacks")
+			l.errorAt(lhs, immutablePackageError)
 			continue
 		}
 		if len(destinations[i].places) == 0 {
@@ -13029,6 +13098,7 @@ func lowerCallback(packagesByTypes map[*types.Package]*packages.Package, pkg *pa
 	} else {
 		_ = builder.Return(ir.Value{Type: resultType})
 	}
+	l.checkStaticWrites()
 	l.checkPassTargets()
 	if l.usedPlaceholder && len(l.errs) == 0 {
 		l.errorAt(decl, "internal compiler error: placeholder value used without a diagnostic")

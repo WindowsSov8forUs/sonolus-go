@@ -345,7 +345,7 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 		}
 	}
 	checkpoint := l.builder.Checkpoint(l.openLabels())
-	errs, changes, guards, scope, state := len(l.errs), len(l.bindingChanges), len(l.viewGuards), 0, l.scopeState()
+	errs, writes, changes, guards, scope, state := len(l.errs), len(l.staticWrites), len(l.bindingChanges), len(l.viewGuards), 0, l.scopeState()
 	if len(l.localScopes) != 0 {
 		scope = len(l.localScopes[len(l.localScopes)-1])
 	}
@@ -370,7 +370,7 @@ func (l *lowerer) settleLoop(node ast.Node, variables []types.Object, lower func
 			}
 			return
 		}
-		l.errs = l.errs[:errs]
+		l.errs, l.staticWrites = l.errs[:errs], l.staticWrites[:writes]
 		l.restoreScopeState(state)
 		if stale {
 			l.staleTarget(use)
@@ -456,6 +456,30 @@ func (l *lowerer) declarePass() {
 	if len(l.regions) != 0 {
 		for id := range l.regions[len(l.regions)-1].perPass {
 			l.builder.Declare(id)
+		}
+	}
+}
+
+// writeStatic ends the path on which a write goes to a package variable.
+func (l *lowerer) writeStatic(node ast.Node) {
+	l.staticWrites = append(l.staticWrites, targetUse{at: l.here(), node: node, pkg: l.pkg, calls: append([]inlineCallSite(nil), l.inlineCalls...)})
+	_ = l.builder.MarkUnreachable()
+	l.setCurrent(l.newBlock())
+}
+
+// checkStaticWrites reports the writes to package variables that can run. A
+// write through a pointer also covers the variables it no longer points to.
+func (l *lowerer) checkStaticWrites() {
+	if len(l.staticWrites) == 0 {
+		return
+	}
+	constants := l.constantsWithin(1)
+	for _, write := range l.staticWrites {
+		if _, reached := constants.at(write.at.block); reached {
+			pkg, calls := l.pkg, l.inlineCalls
+			l.pkg, l.inlineCalls = write.pkg, write.calls
+			l.errorAt(write.node, immutablePackageError)
+			l.pkg, l.inlineCalls = pkg, calls
 		}
 	}
 }
@@ -990,6 +1014,7 @@ func (l *lowerer) dropPass(region *loopRegion, scope int) {
 }
 
 func (l *lowerer) forgetLocal(id int) {
+	delete(l.staticLocals, id)
 	delete(l.keptLocals, id)
 	delete(l.ownedLocals, id)
 	delete(l.indexCells, id)
@@ -1486,6 +1511,12 @@ func (l *lowerer) sameAddress(left, right []ir.Place, node ast.Node) ir.Expr {
 }
 
 func (l *lowerer) placeOffset(place ir.Place, node ast.Node) (base any, offset ir.Expr, dynamic bool) {
+	origin := func(id int) any {
+		if v := l.staticLocals[id]; v != nil {
+			return v
+		}
+		return id
+	}
 	linear := func(index ir.Expr, stride, offset int) (ir.Expr, bool) {
 		if value, constant := index.(ir.Const); constant {
 			return ir.Const{Value: value.Value*float64(stride) + float64(offset)}, false
@@ -1501,10 +1532,10 @@ func (l *lowerer) placeOffset(place ir.Place, node ast.Node) (base any, offset i
 	}
 	switch place := place.(type) {
 	case ir.LocalPlace:
-		return place.ID, ir.Const{Value: float64(place.Offset)}, false
+		return origin(place.ID), ir.Const{Value: float64(place.Offset)}, false
 	case ir.IndexedLocalPlace:
 		offset, dynamic := linear(place.Index, place.Stride, place.Base+place.Offset)
-		return place.ID, offset, dynamic
+		return origin(place.ID), offset, dynamic
 	case ir.MemoryPlace:
 		stride := place.Stride
 		if stride == 0 {
