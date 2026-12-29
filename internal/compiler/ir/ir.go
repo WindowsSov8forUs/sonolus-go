@@ -41,6 +41,7 @@ type RuntimeCall struct {
 	Args       []Expr
 	Result     Type
 	Pure       bool
+	Shared     bool // a value that is read more than once, see optimize.InlineVars
 	Pos        SourcePos
 	Diagnostic string
 }

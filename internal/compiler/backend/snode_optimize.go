@@ -2,6 +2,7 @@ package backend
 
 import (
 	"math"
+	"slices"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 )
@@ -63,9 +64,12 @@ func simplify(node snode) snode {
 }
 
 func simplifyCommutative(function functionNode, identity float64, combine func(float64, float64) float64, zero bool) snode {
+	if len(function.args) == 0 {
+		return valueNode(0)
+	}
 	flat := make([]snode, 0, len(function.args))
-	for _, arg := range function.args {
-		if nested, ok := asCall(arg, function.function); ok {
+	for index, arg := range function.args {
+		if nested, ok := asCall(arg, function.function); ok && (!nested.shared || index == 0 && !slices.ContainsFunc(function.args, isConstant)) {
 			flat = append(flat, nested.args...)
 		} else {
 			flat = append(flat, arg)
@@ -74,8 +78,8 @@ func simplifyCommutative(function functionNode, identity float64, combine func(f
 	constant := identity
 	dynamic := make([]snode, 0, len(flat))
 	for _, arg := range flat {
-		if value, ok := arg.(valueNode); ok {
-			constant = combine(constant, float64(value))
+		if combined, ok := combineConstant(constant, arg, combine); ok {
+			constant = combined
 		} else {
 			dynamic = append(dynamic, arg)
 		}
@@ -92,23 +96,24 @@ func simplifyCommutative(function functionNode, identity float64, combine func(f
 	if len(dynamic) == 1 {
 		return dynamic[0]
 	}
-	return call(function.function, dynamic...)
+	function.args = dynamic
+	return function
 }
 
 func simplifyNonCommutative(function functionNode, identity float64, combine func(float64, float64) float64) snode {
 	if len(function.args) == 0 {
-		return valueNode(identity)
+		return valueNode(0)
 	}
 	args := append([]snode(nil), function.args...)
-	if nested, ok := asCall(args[0], function.function); ok {
+	if nested, ok := asCall(args[0], function.function); ok && (!nested.shared || !slices.ContainsFunc(args, isConstant)) {
 		args = append(append([]snode(nil), nested.args...), args[1:]...)
 	}
 	head := args[0]
 	constant := identity
 	dynamic := make([]snode, 0, len(args))
 	for _, arg := range args[1:] {
-		if value, ok := arg.(valueNode); ok {
-			constant = combine(constant, float64(value))
+		if combined, ok := combineConstant(constant, arg, combine); ok {
+			constant = combined
 		} else {
 			dynamic = append(dynamic, arg)
 		}
@@ -119,7 +124,21 @@ func simplifyNonCommutative(function functionNode, identity float64, combine fun
 	if len(dynamic) == 0 {
 		return head
 	}
-	return call(function.function, append([]snode{head}, dynamic...)...)
+	function.args = append([]snode{head}, dynamic...)
+	return function
+}
+
+// combineConstant combines two constants unless the result is not a finite number,
+// which only the engine can compute.
+func combineConstant(constant float64, node snode, combine func(float64, float64) float64) (float64, bool) {
+	value, ok := node.(valueNode)
+	result := combine(constant, float64(value))
+	return result, ok && !math.IsNaN(result) && !math.IsInf(result, 0)
+}
+
+func isConstant(node snode) bool {
+	_, ok := node.(valueNode)
+	return ok
 }
 
 func simplifyHead(function functionNode) snode {

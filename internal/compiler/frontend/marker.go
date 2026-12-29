@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"go/types"
+	"strconv"
 	"strings"
 
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/mode"
@@ -14,6 +15,49 @@ type tagValue = compilerTag.Value
 
 func sonolusTag(tag string) (tagValue, bool) {
 	return compilerTag.Parse(tag, "sonolus")
+}
+
+func archetypeTagProblem(raw string) string {
+	if !strings.Contains(raw, "archetype") {
+		return ""
+	}
+	found := false
+	for raw != "" {
+		raw = strings.TrimLeft(raw, " ")
+		if raw == "" {
+			break
+		}
+		key, rest, ok := strings.Cut(raw, ":")
+		quoted, err := strconv.QuotedPrefix(rest)
+		if !ok || err != nil || quoted[0] != '"' || strings.ContainsAny(key, " \t\n\"") {
+			if strings.Contains(raw, "archetype") {
+				return "malformed archetype tag"
+			}
+			break
+		}
+		raw = rest[len(quoted):]
+		if key != "archetype" {
+			continue
+		}
+		if found {
+			return "duplicate archetype tag"
+		}
+		found = true
+		value, _ := strconv.Unquote(quoted)
+		seen := map[string]bool{}
+		for _, item := range strings.Split(value, ",") {
+			k, _, _ := strings.Cut(item, "=")
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			if seen[k] {
+				return "duplicate archetype parameter " + k
+			}
+			seen[k] = true
+		}
+	}
+	return ""
 }
 
 func archetypeTag(tag string) (tagValue, bool) {
@@ -33,7 +77,7 @@ func validateTag(where string, tag tagValue, flags, items []string) []error {
 }
 
 func namedType(t types.Type) (*types.Named, bool) {
-	if p, ok := t.(*types.Pointer); ok {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = p.Elem()
 	}
 	n, ok := types.Unalias(t).(*types.Named)

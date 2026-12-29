@@ -15,10 +15,10 @@ func makeValues(value float64) sonolus.VarArray[float64] {
 	return values
 }
 
-func makeNamedValues(value float64) (values sonolus.VarArray[float64]) {
-	values = sonolus.NewVarArray[float64](4)
+func makeNamedValues(value float64) sonolus.VarArray[float64] {
+	values := sonolus.NewVarArray[float64](4)
 	values.Append(value)
-	return
+	return values
 }
 
 func (*Note) Preprocess() {

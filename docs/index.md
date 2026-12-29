@@ -6,6 +6,7 @@
 
 ## 文档导航
 
+- [升级指南](upgrading.md) — 从 v2.5.4 升级到 v2.6.0 时需要检查的代码与行为变化。
 - [快速开始](getting-started.md)：建立一个可编译的四模式引擎包。
 - [DSL 参考](dsl-reference.md)：资源、Configuration、ROM、Archetype、callback 和受支持 Go 子集。
 - [命令行](cli.md)：`init`、`build`、`vet`、`list`、`dev`、`version` 的参数和输出。

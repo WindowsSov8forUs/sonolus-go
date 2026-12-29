@@ -134,6 +134,17 @@ func TestParseRuntimeChecks(t *testing.T) {
 	}
 }
 
+func TestRunCLIHelp(t *testing.T) {
+	for _, arg := range []string{"help", "-h", "--help"} {
+		if err := runCLI([]string{arg}); err != nil {
+			t.Errorf("%s: %v", arg, err)
+		}
+	}
+	if err := runCLI([]string{"unknown"}); err == nil {
+		t.Error("expected unknown command to fail")
+	}
+}
+
 func TestRunCLIParsesSubcommandFlags(t *testing.T) {
 	err := runCLI([]string{"build", "-o", "fixture", "-O", "3", "./testdata/multimode"})
 	if err == nil || !strings.Contains(err.Error(), "invalid optimization level 3") {

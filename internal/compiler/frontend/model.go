@@ -114,7 +114,8 @@ type ModeResources struct {
 	StreamSize  int
 	// FieldIDs maps a resource declaration field to its scalar ID or the
 	// consecutive IDs assigned to its fixed-size array elements.
-	FieldIDs map[*types.Var][]int
+	FieldIDs        map[*types.Var][]int
+	assignedStreams map[*types.Var]bool
 }
 
 type ArchetypeDeclaration struct {
@@ -147,7 +148,6 @@ type FieldDeclaration struct {
 	Default        float64
 	Type           types.Type
 	Object         *types.Var
-	ReceiverOffset int
 	ContainerKind  string
 	Capacity       int
 	KeySize        int

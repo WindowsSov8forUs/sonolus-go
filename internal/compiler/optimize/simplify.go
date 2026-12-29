@@ -59,7 +59,7 @@ func flattenExprChanged(e ir.Expr) (ir.Expr, bool) {
 	if len(call.Args) == 0 {
 		return call, false
 	}
-	if child, ok := call.Args[0].(ir.RuntimeCall); ok && child.Function == call.Function && child.Pure {
+	if child, ok := call.Args[0].(ir.RuntimeCall); ok && child.Function == call.Function && child.Pure && !child.Shared {
 		call.Args = append(append([]ir.Expr(nil), child.Args...), call.Args[1:]...)
 		return call, true
 	}
@@ -86,7 +86,9 @@ func (UnflattenAssociativeOps) Run(_ Context, f *ir.Function) error {
 		for _, a := range call.Args[2:] {
 			result = ir.RuntimeCall{Function: call.Function, Args: []ir.Expr{result, a}, Result: call.Result, Pure: call.Pure, Pos: call.Pos}
 		}
-		return result, true
+		outer := result.(ir.RuntimeCall)
+		outer.Shared = call.Shared
+		return outer, true
 	})
 	return nil
 }

@@ -47,6 +47,7 @@ var jsParityCases = []struct {
 	{"ShortCircuitOr", nil, map[int]float64{6: math.NaN()}},
 	{"ShortCircuitAndCarry", map[int]float64{0: 2}, map[int]float64{4: 2, 6: 0}},
 	{"NamedReturnAssign", map[int]float64{0: 2}, map[int]float64{4: 2, 6: math.NaN()}},
+	{"NamedReturnBare", nil, map[int]float64{6: math.NaN()}},
 	{"WhileConstCond", nil, map[int]float64{6: math.NaN()}},
 	{"AddMinusZero", map[int]float64{1: math.Copysign(0, -1)}, map[int]float64{6: math.Inf(1), 7: math.Inf(-1), 8: math.Inf(-1)}},
 	{"LateZeroSpill", nil, map[int]float64{6: math.NaN()}},
@@ -157,6 +158,10 @@ var jsParityCases = []struct {
 	{"EmbeddedReceivers", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 35, 9: 352}},
 	{"EmbeddedMixins", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 6, 7: 50, 8: 3}},
 	{"EmbeddedMemory", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 5, 8: 52, 9: 4}},
+	{"EmbeddedPromoted", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 35, 7: 2, 8: 3}},
+	{"MixinValues", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 79, 7: 36, 8: 79, 9: 36, 10: 100}},
+	{"EntityViewResults", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 3, 7: 15, 8: 3}},
+	{"DefineOrder", map[int]float64{0: 3, 1: 5}, map[int]float64{6: 23, 7: 15, 8: 123, 9: 12}},
 }
 
 var allLevels = []optimize.Level{optimize.LevelMinimal, optimize.LevelFast, optimize.LevelStandard}
@@ -304,6 +309,28 @@ func TestExportedFieldsHaveNoCapacityLimit(t *testing.T) {
 		}
 		if seen != 2 {
 			t.Fatalf("%s: %d archetypes with Terminate, want 2", level, seen)
+		}
+	}
+}
+
+func TestSpawnData(t *testing.T) {
+	for _, level := range allLevels {
+		artifacts, err := NewCompiler(Options{Optimization: level}, "./testdata/spawndata").Compile(mode.ModePlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, archetype := range artifacts.Play.Archetypes {
+			if archetype.Name != "Spawner" {
+				continue
+			}
+			result, err := simexec.Execute(artifacts.Play.Nodes, archetype.Preprocess.Index, simexec.Request{ROM: artifacts.ROM})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The memory fields of the base come first, as in the archetype's own layout.
+			if want := []float64{1, 2, 3, 4, 5}; len(result.Effects) != 1 || !reflect.DeepEqual(result.Effects[0].Arguments[1:], want) {
+				t.Errorf("%s: effects = %+v, want one Spawn with data %v", level, result.Effects, want)
+			}
 		}
 	}
 }

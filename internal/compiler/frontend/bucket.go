@@ -13,14 +13,18 @@ import (
 )
 
 func resourceSpriteID(out *ModeDeclarations, pkg *packages.Package, expr ast.Expr) (int, bool) {
+	expr = ast.Unparen(expr)
 	if index, ok := expr.(*ast.IndexExpr); ok {
-		selector, selectorOK := index.X.(*ast.SelectorExpr)
+		selector, selectorOK := ast.Unparen(index.X).(*ast.SelectorExpr)
 		if !selectorOK {
 			return 0, false
 		}
 		field, fieldOK := pkg.TypesInfo.ObjectOf(selector.Sel).(*types.Var)
 		value := pkg.TypesInfo.Types[index.Index].Value
-		position, positionOK := constant.Int64Val(value)
+		if value == nil {
+			return 0, false
+		}
+		position, positionOK := constant.Int64Val(constant.ToInt(value))
 		ids := out.Resources.FieldIDs[field]
 		if !fieldOK || !positionOK || position < 0 || position >= int64(len(ids)) {
 			return 0, false
@@ -59,6 +63,15 @@ func bucketSprite(out *ModeDeclarations, pkg *packages.Package, expr ast.Expr) (
 	}
 	if len(call.Args) != want {
 		return resource.EngineDataBucketSprite{}, fmt.Errorf("bucket sprite constructor has %d arguments; want %d", len(call.Args), want)
+	}
+	count := 1
+	if withFallback {
+		count++
+	}
+	for _, arg := range call.Args[:count] {
+		if index, ok := ast.Unparen(arg).(*ast.IndexExpr); ok && pkg.TypesInfo.Types[index.Index].Value == nil {
+			return resource.EngineDataBucketSprite{}, declarationError(pkg, index.Index.Pos(), "bucket sprite array index must be a constant; use a literal or a const index")
+		}
 	}
 	id, ok := resourceSpriteID(out, pkg, call.Args[0])
 	if !ok {

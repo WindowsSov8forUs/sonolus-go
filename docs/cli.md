@@ -1,5 +1,9 @@
 # 命令行参考
 
+## 查看帮助
+
+使用 `sonolus-go help`、`sonolus-go -h` 或 `sonolus-go --help` 查看总帮助。查看某个命令的参数时，将 `-h` 放在命令后面，例如 `sonolus-go build -h`。查看版本用 `sonolus-go version`。
+
 ## mod init
 
 ```text

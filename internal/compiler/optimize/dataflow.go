@@ -691,14 +691,17 @@ func evaluateRuntimeJS(op resource.RuntimeFunction, a []float64) (float64, bool)
 		}
 		return finiteConstant(result)
 	case resource.RuntimeFunctionMultiply:
-		result = 1
-		for _, value := range a {
+		if len(a) == 0 {
+			return 0, true
+		}
+		result = a[0]
+		for _, value := range a[1:] {
 			result *= value
 		}
 		return finiteConstant(result)
 	case resource.RuntimeFunctionDivide:
 		if len(a) == 0 {
-			return 1, true
+			return 0, true
 		}
 		result = a[0]
 		for _, value := range a[1:] {
@@ -710,7 +713,7 @@ func evaluateRuntimeJS(op resource.RuntimeFunction, a []float64) (float64, bool)
 		return finiteConstant(result)
 	case resource.RuntimeFunctionPower:
 		if len(a) == 0 {
-			return 1, true
+			return 0, true
 		}
 		result = a[0]
 		for _, value := range a[1:] {
@@ -912,6 +915,8 @@ func (p InlineVars) Run(context Context, f *ir.Function) error {
 	dom := dominanceFor(context, f)
 	defs := map[temporaryPlaceKey]definition{}
 	defCounts := map[temporaryPlaceKey]int{}
+	common := map[temporaryPlaceKey]bool{}
+	copies := map[temporaryPlaceKey]int{}
 	uses := map[temporaryPlaceKey]int{}
 	unsafeUses := map[temporaryPlaceKey]bool{}
 	crossBlock := map[temporaryPlaceKey]bool{}
@@ -940,6 +945,12 @@ func (p InlineVars) Run(context Context, f *ir.Function) error {
 				k, _ := placeKey(s.Place)
 				defs[k] = definition{s.Value, b.ID, index}
 				defCounts[k]++
+				switch place := s.Place.(type) {
+				case ir.SSAPlace:
+					common[k] = place.Name == commonPlaceName
+				case ir.LocalPlace:
+					common[k] = place.Name == commonPlaceName
+				}
 			}
 		}
 	}
@@ -980,6 +991,14 @@ func (p InlineVars) Run(context Context, f *ir.Function) error {
 			instructionIndex = index
 			switch value := instruction.(type) {
 			case ir.Store:
+				if load, ok := value.Value.(ir.Load); ok {
+					source, sourceOK := load.Place.(ir.SSAPlace)
+					if _, targetOK := value.Place.(ir.SSAPlace); sourceOK && targetOK {
+						// inlineSSAAliases already moved the reads of this copy to its source.
+						key, _ := placeKey(source)
+						copies[key]++
+					}
+				}
 				visit(value.Value)
 				addPlaceExpressions(value.Place, visit)
 			case ir.Eval:
@@ -1069,10 +1088,23 @@ func (p InlineVars) Run(context Context, f *ir.Function) error {
 		remaining -= size
 		// Later passes may mutate expression argument slices. Each use must
 		// own its tree even though expansion is cached within this callback.
-		return cloneExpr(replacement), true
+		copied := cloneExpr(replacement)
+		if call, ok := copied.(ir.RuntimeCall); ok && uses[k]-copies[k] > 1 && !common[k] && !exactInteger(call) {
+			// sonolus.js computes such a value once. Its constants must not be
+			// combined with those of the expressions that read it.
+			call.Shared = true
+			copied = call
+		}
+		return copied, true
 	}
 	rewriteFunctionExpressionsChanged(f, inline)
 	return nil
+}
+
+// exactInteger reports whether call adds, subtracts or multiplies integers. That is
+// exact, so the order in which constants are combined does not matter.
+func exactInteger(call ir.RuntimeCall) bool {
+	return (call.Result.Name == "int" || call.Result.Name == "int64") && call.Function != resource.RuntimeFunctionDivide
 }
 
 // Count the actual tree copied by cloneExpr, including dynamic address trees.
@@ -1204,6 +1236,10 @@ func movableExpression(context Context, expr ir.Expr) bool {
 	}
 }
 
+// commonPlaceName names the values that CommonSubexpressionElimination found in
+// several places. The source computes them separately, as sonolus.js does.
+const commonPlaceName = "cse"
+
 type CommonSubexpressionElimination struct{}
 
 func (CommonSubexpressionElimination) Name() string          { return "CommonSubexpressionElimination" }
@@ -1334,7 +1370,7 @@ func cseExpression(context Context, expression ir.Expr, block *ir.Block, availab
 	if !extract || expressionCost(expression) < 4 {
 		return expression
 	}
-	place := ir.SSAPlace{ID: *next, Name: "cse"}
+	place := ir.SSAPlace{ID: *next, Name: commonPlaceName}
 	*next++
 	block.Instructions = append(block.Instructions, ir.Store{Place: place, Value: expression})
 	available[key] = place

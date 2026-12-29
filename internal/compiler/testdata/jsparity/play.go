@@ -309,6 +309,20 @@ func (*NamedReturnAssign) UpdateSequential() {
 	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
 }
 
+type NamedReturnBare struct {
+	play.Archetype `archetype:"name=NamedReturnBare"`
+}
+
+func (*NamedReturnBare) UpdateSequential() {
+	f := func(a float64) (r float64) {
+		if a > 0 {
+			return
+		}
+		return
+	}
+	Mem.O0 = f(Mem.A0) * (Mem.A1 / Mem.N0)
+}
+
 type WhileConstCond struct {
 	play.Archetype `archetype:"name=WhileConstCond"`
 }
@@ -1129,12 +1143,9 @@ func (*LoopValues) UpdateSequential() {
 	}
 	Mem.O2 = sum
 	c, d := linkedField{Mem.A0, nil}, linkedField{Mem.A1, nil}
-	p, i := &c, 0
-again:
-	p.X += 1
-	p = &d
-	if i++; i < 3 {
-		goto again
+	for p, i := &c, 0; i < 3; i++ {
+		p.X += 1
+		p = &d
 	}
 	Mem.O3, Mem.O4 = c.X, d.X
 }
@@ -2039,6 +2050,16 @@ func (*RangeVariables) UpdateSequential() {
 		kept[i] = &value
 	}
 	Mem.O0, Mem.O1, Mem.O2 = *kept[0], *kept[1], *kept[2]
+	Mem.O3 = rangeVariablesGotoSum()
+	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
+	for i, part := range [2]*plainPart{&Pointers.First, &Pointers.Second} {
+		value := part.X + float64(i)
+		kept[i] = &value
+	}
+	Mem.O4 = *kept[0]*10 + *kept[1]
+}
+
+func rangeVariablesGotoSum() float64 {
 	sum := 0.0
 outer:
 	for i, row := range [2][2]float64{{1, 2}, {4, 3}} {
@@ -2055,13 +2076,7 @@ outer:
 			goto again
 		}
 	}
-	Mem.O3 = sum
-	Pointers.First, Pointers.Second = plainPart{Mem.A0}, plainPart{Mem.A1}
-	for i, part := range [2]*plainPart{&Pointers.First, &Pointers.Second} {
-		value := part.X + float64(i)
-		kept[i] = &value
-	}
-	Mem.O4 = *kept[0]*10 + *kept[1]
+	return sum
 }
 
 type RangeTargets struct {
@@ -2777,21 +2792,22 @@ func (*AssignedContainers) UpdateSequential() {
 		Mem.O0 = Mem.O0*10 + lists[1].Get(0)
 	}(list, list)
 	func(lists ...sonolus.VarArray[float64]) {
-		for _, lists[0] = range [1]sonolus.VarArray[float64]{other} {
+		for _, item := range [1]sonolus.VarArray[float64]{other} {
+			lists[0] = item
 		}
 		Mem.O1 = lists[0].Get(0)
 	}(list)
-	Mem.O2 = assignedList(2, list, other)
+	Mem.O2 = assignedList(list, other)
 	Mem.O3 = list.Get(0)
 }
 
-func assignedList(count int, lists ...sonolus.VarArray[float64]) float64 {
-	if count == 0 {
-		lists[0] = lists[1]
-		return 0
-	}
-	assignedList(count-1, lists...)
+func assignedList(lists ...sonolus.VarArray[float64]) float64 {
+	assignedListAssign(lists...)
 	return lists[0].Get(0)
+}
+
+func assignedListAssign(lists ...sonolus.VarArray[float64]) {
+	lists[0] = lists[1]
 }
 
 type GenericElements struct {
@@ -2956,7 +2972,7 @@ type EmbeddedMixins struct {
 	Placed
 }
 
-// A method of a base or a mixin takes the archetype itself.
+// A method of a base or a mixin takes that part of the archetype.
 func (e *EmbeddedMixins) UpdateSequential() {
 	e.begin(Mem.A0)
 	e.move(Mem.A1)
@@ -3003,4 +3019,94 @@ func (*EmbeddedMemory) UpdateSequential() {
 	other := sonolus.EntityRef[EmbeddedMixins]{Index: 1}.Get()
 	other.see(Mem.A0)
 	Mem.O3 = other.Seen
+}
+
+type marked struct {
+	Link *spot
+	spot
+}
+
+type EmbeddedPromoted struct {
+	play.Archetype `archetype:"name=EmbeddedPromoted"`
+}
+
+// A struct with a pointer promotes the fields of a plain struct embedded in it.
+func (*EmbeddedPromoted) UpdateSequential() {
+	far := spot{Mem.A0, 1}
+	near := marked{&far, spot{Mem.A1, 2}}
+	near.X += near.Link.X * 10
+	Mem.O0 = near.X
+	Mem.O1 = near.Y
+	Mem.O2 = far.X
+}
+
+type Swung struct {
+	Swing float64 `archetype:"memory"`
+	Timed
+}
+
+func (s Swung) total() float64 { return s.Swing*10 + s.Time }
+
+type MixinValues struct {
+	play.Archetype `archetype:"name=MixinValues"`
+	Rate           float64 `archetype:"memory"`
+	Swung
+}
+
+// A mixin is also a value of its own type.
+func (m *MixinValues) UpdateSequential() {
+	m.Rate = 100
+	m.Swung = Swung{Mem.A0, Timed{Mem.A1}}
+	other := Swung{7, Timed{8}}
+	other.advance(1)
+	Mem.O0 = other.total()
+	kept := &m.Timed
+	kept.advance(1)
+	Mem.O1 = m.total()
+	m.Swung, other = other, m.Swung
+	Mem.O2 = m.total()
+	Mem.O3 = other.total()
+	Mem.O4 = m.Rate
+}
+
+type EntityViewResults struct {
+	play.Archetype `archetype:"name=EntityViewResults"`
+	Items          sonolus.VarArray[float64] `archetype:"memory,cap=2"`
+	X              float64                   `archetype:"shared"`
+}
+
+func stocked(index float64) *EntityViewResults {
+	return sonolus.EntityRef[EntityViewResults]{Index: index}.Get()
+}
+
+func larger(a, b *EntityViewResults) (*EntityViewResults, float64) {
+	if a.X > b.X {
+		return a, b.X
+	}
+	return b, a.X
+}
+
+func (*EntityViewResults) UpdateSequential() {
+	stocked(1).X, stocked(2).X = Mem.A0, Mem.A1
+	view, rest := larger(stocked(1), stocked(2))
+	view.X += 10
+	Mem.O0, Mem.O1, Mem.O2 = stocked(1).X, stocked(2).X, rest
+}
+
+type DefineOrder struct {
+	play.Archetype `archetype:"name=DefineOrder"`
+}
+
+// := with a variable that already exists assigns to it, in the order of =.
+func (*DefineOrder) UpdateSequential() {
+	first, second := plainPart{Mem.A0}, plainPart{Mem.A1}
+	left, right := &first, &second
+	left, right, step := right, left, 10.0
+	left.X += step
+	right.X += step * 2
+	Mem.O0, Mem.O1 = first.X, second.X
+	owner := ownership{&first, 1}
+	owner, before := ownership{&second, 2}, owner
+	before.Part.X += 100
+	Mem.O2, Mem.O3 = first.X, before.Count*10+owner.Count
 }

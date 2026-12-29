@@ -79,6 +79,7 @@ sonolus-go dev -o godori ./godori
 ## 文档
 
 - [文档首页](docs/index.md)
+- [从 v2.5.4 升级到 v2.6.0](docs/upgrading.md)
 - [快速开始](docs/getting-started.md)
 - [Go DSL 参考](docs/dsl-reference.md)
 - [命令行参考](docs/cli.md)

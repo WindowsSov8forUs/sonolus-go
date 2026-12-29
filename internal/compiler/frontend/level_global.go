@@ -1,8 +1,11 @@
 package frontend
 
 import (
+	"errors"
 	"fmt"
+	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"math"
 	"slices"
@@ -227,10 +230,19 @@ func persistentLevelGlobalTypeNode(t types.Type, name, kind, storage string) (*L
 // lead to it. A pointer back to one of them would never end.
 func persistentLevelGlobalTypeWithin(t types.Type, name, kind, storage string, enclosing []types.Type) (*LevelGlobalFieldDeclaration, error) {
 	declaration := &LevelGlobalFieldDeclaration{GoName: name, Kind: kind, Storage: storage, Type: t}
+	if kind != "package" && isScopeZeroSizeType(t) {
+		return declaration, fmt.Errorf("%s", scopeZeroSizePointerTargetError(nil, t))
+	}
 	if _, _, _, container := containerTypes(t); container {
 		return declaration, fmt.Errorf("persistent pointer target %s cannot contain catalog containers", t)
 	}
 	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		if containsScopeEntityView(pointer.Elem()) {
+			return declaration, fmt.Errorf("%s", scopeEntityViewStorageError(name))
+		}
+		if kind != "package" && isScopeZeroSizeType(pointer.Elem()) {
+			return declaration, fmt.Errorf("%s", scopeZeroSizePointerTargetError(nil, pointer.Elem()))
+		}
 		target, err := persistentLevelGlobalTypeWithin(pointer.Elem(), name+".*", kind, storage, enclosing)
 		if err != nil {
 			return declaration, err
@@ -306,8 +318,13 @@ func sameLevelGlobalLayout(left, right *LevelGlobalFieldDeclaration) bool {
 	return true
 }
 
+var errLevelInitialValue = errors.New("runtime level global fields must have zero initial values; initialize them in Preprocess")
+
 func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.Var, name, kind, storage string, absoluteOffset int) (*LevelGlobalFieldDeclaration, []error) {
 	declaration := &LevelGlobalFieldDeclaration{GoName: name, Kind: kind, Storage: storage, Offset: absoluteOffset, Type: t, Object: object}
+	if containsScopeEntityView(t) {
+		return declaration, []error{fmt.Errorf("%s: %s", name, scopeEntityViewStorageError(name))}
+	}
 	containerKind, keyType, elementType, container := containerTypes(t)
 	if container {
 		capacity, err := levelGlobalContainerCapacity(value, t, name, containerKind)
@@ -318,12 +335,18 @@ func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.
 		if keyType != nil {
 			keySize, err = layoutSize(keyType)
 			if err != nil {
-				return declaration, []error{fmt.Errorf("%s key: %w", name, err)}
+				if hasContainerElementDescriptor(keyType) {
+					return declaration, []error{fmt.Errorf("%s key: %s", name, scopeContainerElementDescriptorError(nil, keyType))}
+				}
+				return declaration, []error{fmt.Errorf("%s key: %s", name, scopeStorageUnsupportedError(nil, keyType))}
 			}
 		}
 		elementSize, err := layoutSize(elementType)
 		if err != nil {
-			return declaration, []error{fmt.Errorf("%s element: %w", name, err)}
+			if hasContainerElementDescriptor(elementType) {
+				return declaration, []error{fmt.Errorf("%s element: %s", name, scopeContainerElementDescriptorError(nil, elementType))}
+			}
+			return declaration, []error{fmt.Errorf("%s element: %s", name, scopeStorageUnsupportedError(nil, elementType))}
 		}
 		stride := keySize + elementSize
 		if stride < 0 || capacity > (math.MaxInt-1)/max(1, stride) {
@@ -415,11 +438,11 @@ func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.
 		declaration.InitialValue = value
 		declaration.HasInitialValue = true
 	} else if !staticZero(value) {
-		return declaration, []error{fmt.Errorf("%s: runtime level global fields must have zero initial values", name)}
+		return declaration, []error{fmt.Errorf("%s: %w", name, errLevelInitialValue)}
 	}
 	size, err := layoutSize(t)
 	if err != nil {
-		return declaration, []error{fmt.Errorf("%s: %w", name, err)}
+		return declaration, []error{fmt.Errorf("%s: %s", name, scopeStorageUnsupportedError(nil, t))}
 	}
 	declaration.Size = size
 	return declaration, nil
@@ -433,7 +456,7 @@ func parseLevelGlobal(pkg *packages.Package, named *types.Named, singleton *type
 	}
 	binding, err := tracer.EvalObject(singleton)
 	if err != nil {
-		return result, []error{fmt.Errorf("%s: level global singleton must be statically evaluable: %w", singleton.Name(), err)}
+		return result, []error{declarationError(pkg, singleton.Pos(), "%s: level global singleton must be statically evaluable; use a constant or zero initializer", singleton.Name())}
 	}
 	value := binding.Value
 	var errs []error
@@ -454,16 +477,49 @@ func parseLevelGlobal(pkg *packages.Package, named *types.Named, singleton *type
 		if _, exists := archetypeTag(st.Tag(index)); exists {
 			errs = append(errs, fmt.Errorf("%s.%s: archetype tags are not valid on level global fields", named.Obj().Name(), field.Name()))
 		}
+		if handleStorage(field.Type(), true) {
+			errs = append(errs, declarationError(pkg, field.Pos(), unsupportedHandle))
+			continue
+		}
 		fieldValue, found := staticField(value, field)
 		if !found {
 			errs = append(errs, fmt.Errorf("%s.%s: singleton field value is not static", named.Obj().Name(), field.Name()))
 			continue
 		}
 		declaration, fieldErrs := parseLevelGlobalNode(fieldValue, field.Type(), field, named.Obj().Name()+"."+field.Name(), kind, storage, offset)
-		errs = append(errs, fieldErrs...)
+		for _, err := range fieldErrs {
+			pos := field.Pos()
+			if errors.Is(err, errLevelInitialValue) {
+				pos = levelFieldPosition(pkg, singleton, index, field)
+			}
+			errs = append(errs, declarationError(pkg, pos, "%v", err))
+		}
 		result.Fields = append(result.Fields, declaration)
 		offset += declaration.Size
 	}
 	result.Size = offset - base
 	return result, errs
+}
+
+func levelFieldPosition(pkg *packages.Package, obj *types.Var, index int, field *types.Var) token.Pos {
+	init, ok := variableInitializer(pkg, obj)
+	if !ok {
+		return field.Pos()
+	}
+	expr := ast.Unparen(init)
+	if ptr, ok := expr.(*ast.UnaryExpr); ok && ptr.Op == token.AND {
+		expr = ast.Unparen(ptr.X)
+	}
+	if lit, ok := expr.(*ast.CompositeLit); ok {
+		for i, elt := range lit.Elts {
+			if pair, keyed := elt.(*ast.KeyValueExpr); keyed {
+				if id, ok := pair.Key.(*ast.Ident); ok && id.Name == field.Name() {
+					return id.Pos()
+				}
+			} else if index == i {
+				return elt.Pos()
+			}
+		}
+	}
+	return init.Pos()
 }

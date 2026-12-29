@@ -44,7 +44,7 @@ func (l *lowerer) indexConstantROMArray(base lowerValue, array *types.Array, ind
 		l.pure(resource.RuntimeFunctionGreaterOr, node, index.slots[0], ir.Const{}),
 		l.pure(resource.RuntimeFunctionLess, node, index.slots[0], ir.Const{Value: float64(length)}))
 	l.guard(node, inBounds)
-	result := lowerValue{type_: array.Elem(), slots: make([]ir.Expr, elementSlots), entityField: base.entityField, immutablePackage: base.immutablePackage}
+	result := lowerValue{type_: array.Elem(), slots: make([]ir.Expr, elementSlots), entityField: base.entityField, static: l.staticPart(base.static, index.slots[0], elementSlots, 0, node)}
 	for slot := range result.slots {
 		place := l.memory(storage, index.slots[0], elementSlots, slot, true, false, node)
 		if place == nil {

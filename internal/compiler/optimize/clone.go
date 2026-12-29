@@ -61,7 +61,7 @@ func cloneExpr(expression ir.Expr) ir.Expr {
 		for i, argument := range expression.Args {
 			args[i] = cloneExpr(argument)
 		}
-		return ir.RuntimeCall{Function: expression.Function, Args: args, Result: cloneType(expression.Result), Pure: expression.Pure, Pos: expression.Pos, Diagnostic: expression.Diagnostic}
+		return ir.RuntimeCall{Function: expression.Function, Args: args, Result: cloneType(expression.Result), Pure: expression.Pure, Shared: expression.Shared, Pos: expression.Pos, Diagnostic: expression.Diagnostic}
 	default:
 		return expression
 	}

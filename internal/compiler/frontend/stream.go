@@ -13,9 +13,6 @@ import (
 func validStreamInitializer(pkg *packages.Package, named *types.Named, expression ast.Expr) bool {
 	for {
 		switch value := expression.(type) {
-		case *ast.ParenExpr:
-			expression = value.X
-			continue
 		case *ast.UnaryExpr:
 			if value.Op != token.AND {
 				return false

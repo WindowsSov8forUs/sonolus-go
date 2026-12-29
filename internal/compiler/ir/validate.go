@@ -361,6 +361,9 @@ func validateExpr(expr Expr, fn *Function) error {
 			return err
 		}
 		if memory, ok := value.Place.(MemoryPlace); ok && !memory.Read {
+			if memory.Storage == "exported" {
+				return fmt.Errorf("an exported field can only be written: assign it by name (n.X = 1) or pass &n.X to a function; to copy an archetype, copy its other fields one by one")
+			}
 			return fmt.Errorf("%s storage is write-only", memory.Storage)
 		}
 		return nil
@@ -408,8 +411,11 @@ func validatePlace(place Place, fn *Function) error {
 			return fmt.Errorf("indexed local place %d:%d index: %w", p.ID, p.Offset, err)
 		}
 	case MemoryPlace:
-		if p.Storage == "" || p.Offset < 0 || p.Stride < 0 || (!p.Read && !p.Write) {
+		if p.Storage == "" || p.Offset < 0 || p.Stride < 0 {
 			return fmt.Errorf("memory place has an invalid semantic layout")
+		}
+		if !p.Read && !p.Write {
+			return fmt.Errorf("%s has no storage class", p.Storage)
 		}
 		if err := validateExpr(p.Index, fn); err != nil {
 			return fmt.Errorf("%s memory index: %w", p.Storage, err)

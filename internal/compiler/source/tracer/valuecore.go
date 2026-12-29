@@ -559,8 +559,11 @@ func (e *staticEvaluator) equalValues(pkg *packages.Package, left, right StaticV
 		if len(left.Fields) != len(right.Fields) {
 			return false, nil
 		}
-		for index := range left.Fields {
-			equal, err := e.equalValues(pkg, left.Fields[index].Value, right.Fields[index].Value)
+		for index, field := range left.Fields {
+			if field.Field != nil && field.Field.Name() == "_" {
+				continue // Go ignores blank fields.
+			}
+			equal, err := e.equalValues(pkg, field.Value, right.Fields[index].Value)
 			if err != nil || !equal {
 				return equal, err
 			}

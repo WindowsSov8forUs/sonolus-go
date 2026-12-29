@@ -12,34 +12,80 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/packages"
 
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/source"
 )
 
-func embedPatterns(gen *ast.GenDecl, spec *ast.ValueSpec) []string {
-	doc := spec.Doc
-	if doc == nil {
-		doc = gen.Doc
+// Blank lines can separate an embed directive from its variable.
+// Only comments after the preceding declaration or grouped spec belong here.
+func embedPatterns(file *ast.File, gen *ast.GenDecl, spec *ast.ValueSpec) []string {
+	start := file.Package
+	for _, decl := range file.Decls {
+		if decl == gen {
+			break
+		}
+		start = decl.End()
 	}
-	if doc == nil {
-		return nil
+	for _, other := range gen.Specs {
+		if other == spec {
+			break
+		}
+		start = other.End()
 	}
 	var result []string
-	for _, comment := range doc.List {
-		text := strings.TrimSpace(strings.TrimPrefix(comment.Text, "//"))
-		if !strings.HasPrefix(text, "go:embed") {
+	for _, group := range file.Comments {
+		if group.Pos() >= spec.Pos() {
+			break
+		}
+		if group.End() <= start {
 			continue
 		}
-		for _, pattern := range strings.Fields(strings.TrimSpace(strings.TrimPrefix(text, "go:embed"))) {
-			if unquoted, err := strconv.Unquote(pattern); err == nil {
-				pattern = unquoted
+		for _, comment := range group.List {
+			text, ok := strings.CutPrefix(comment.Text, "//go:embed")
+			if !ok || len(text) == 0 || (text[0] != ' ' && text[0] != '\t') {
+				continue
 			}
-			result = append(result, pattern)
+			for text = strings.TrimSpace(text); text != ""; text = strings.TrimSpace(text) {
+				var pattern string
+				if text[0] == '"' || text[0] == '`' {
+					quoted, err := strconv.QuotedPrefix(text)
+					if err != nil {
+						return nil
+					}
+					pattern, err = strconv.Unquote(quoted)
+					if err != nil {
+						return nil
+					}
+					text = text[len(quoted):]
+				} else if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
+					pattern, text = text[:i], text[i:]
+				} else {
+					pattern, text = text, ""
+				}
+				result = append(result, pattern)
+			}
 		}
 	}
 	return result
+}
+
+// A directory match includes its descendants. Hidden entries are excluded
+// only below that match, unless the directive explicitly requests all files.
+func embedMatch(pattern, rel string) bool {
+	pattern, all := strings.CutPrefix(pattern, "all:")
+	for {
+		if match, _ := path.Match(pattern, rel); match {
+			return true
+		}
+		dir, leaf := path.Split(rel)
+		if dir == "" || !all && (strings.HasPrefix(leaf, ".") || strings.HasPrefix(leaf, "_")) {
+			return false
+		}
+		rel = strings.TrimSuffix(dir, "/")
+	}
 }
 
 func embeddedFilesFor(pkg *packages.Package, patterns []string) []string {
@@ -56,8 +102,7 @@ func embeddedFilesFor(pkg *packages.Package, patterns []string) []string {
 		}
 		rel = filepath.ToSlash(rel)
 		for _, pattern := range patterns {
-			matched, _ := path.Match(pattern, rel)
-			if matched && !seen[file] {
+			if embedMatch(pattern, rel) && !seen[file] {
 				seen[file] = true
 				result = append(result, file)
 			}
@@ -120,9 +165,9 @@ func packageROM(pkg *packages.Package, tracer *source.ASTTracer) (*ROMDeclaratio
 							binary.LittleEndian.PutUint32(rom.Bytes[4*i:], math.Float32bits(value))
 						}
 					} else {
-						files := embeddedFilesFor(pkg, embedPatterns(gen, vs))
+						files := embeddedFilesFor(pkg, embedPatterns(file, gen, vs))
 						if len(files) != 1 {
-							errs = append(errs, fmt.Errorf("%s: ROMFile requires exactly one embedded file", name.Name))
+							errs = append(errs, declarationError(pkg, name.Pos(), "%s: ROMFile requires exactly one embedded file; narrow the go:embed pattern", name.Name))
 							continue
 						}
 						data, err := os.ReadFile(files[0])

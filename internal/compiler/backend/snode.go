@@ -18,6 +18,7 @@ func (valueNode) isSNode() {}
 type functionNode struct {
 	function resource.RuntimeFunction
 	args     []snode
+	shared   bool // see ir.RuntimeCall
 }
 
 func (functionNode) isSNode() {}

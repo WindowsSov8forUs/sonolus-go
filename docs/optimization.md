@@ -140,6 +140,7 @@ Go 在 CopyCoalesce 前额外执行一次 AdvancedDeadCodeElimination，删除�
 开头步骤之后：
 
 - `evaluateRuntime` 包装 `evaluateRuntimeJS`，禁止折出 `-0`；`simplifyAlgebraChanged` 不再消去 `Add 0`。
+- `-O 2` 内联非整数中间值时，实际用两次及以上的中间值（不含无读取的 SSA 副本及 `CommonSubexpressionElimination` 提取的重复算式）不把其中的浮点常量与外层常量合并，常量合并结果非有限数（无穷大或 NaN）时也不合并；只用一次的中间值跟官方 `sonolus.js` 一样合并。
 - `SpillLateZeros` 在三档分配内存前将后续 pass 新推出的零操作数（`Multiply`/`Add`）落入 `late.zero` 临时槽，避免 backend peephole 提前消掉另一个操作数（保持与 JS 的 `mul_zero`/`add_const_dyn` 行为一致）。
 - `PropagateLikeJS` 与 `VisibleConstants` 均带有基于势函数的收敛上限并在越界时报错，不会静默截断。
 

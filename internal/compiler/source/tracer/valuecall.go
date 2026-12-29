@@ -499,14 +499,20 @@ func (e *staticEvaluator) evalNew(pkg *packages.Package, expr *ast.CallExpr) (St
 		return StaticValue{}, ErrNotStatic
 	}
 	typeAndValue, ok := pkg.TypesInfo.Types[expr.Args[0]]
-	if !ok || !typeAndValue.IsType() {
+	if !ok {
 		return StaticValue{}, ErrMissingTypeInfo
 	}
-	zero, err := e.zeroValue(pkg, typeAndValue.Type)
+	var value StaticValue
+	var err error
+	if typeAndValue.IsType() {
+		value, err = e.zeroValue(pkg, typeAndValue.Type)
+	} else {
+		value, err = e.evalExpr(pkg, expr.Args[0])
+	}
 	if err != nil {
 		return StaticValue{}, err
 	}
-	object := e.newObject(typeAndValue.Type, zero)
+	object := e.newObject(typeAndValue.Type, value)
 	return StaticValue{
 		Type:    pkg.TypesInfo.TypeOf(expr),
 		Kind:    StaticPointer,

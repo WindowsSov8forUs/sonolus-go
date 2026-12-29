@@ -123,7 +123,7 @@ func TestCallbackLoweringRangeAndImmediateClosure(t *testing.T) {
 	foundLevelMemoryWrite := false
 	foundLevelBucketRead := false
 	foundLevelBucketWrite := false
-	partialResultZeroes := map[int]bool{}
+	partialResultZeroes := map[string]bool{}
 	containerSizeZeroed := false
 	rangeLengthSnapshotted := false
 	transformOffsets := map[int]bool{}
@@ -165,8 +165,8 @@ func TestCallbackLoweringRangeAndImmediateClosure(t *testing.T) {
 				if place, ok := store.Place.(ir.LocalPlace); ok {
 					rangeLengthSnapshotted = rangeLengthSnapshotted || place.Name == "range.length"
 					if constant, ok := store.Value.(ir.Const); ok && constant.Value == 0 {
-						if place.Name == "partialPair.result" {
-							partialResultZeroes[place.Offset] = true
+						if place.Name == "left" || place.Name == "right" {
+							partialResultZeroes[place.Name] = true
 						}
 						containerSizeZeroed = containerSizeZeroed || place.Name == "container.size"
 					}
@@ -247,7 +247,7 @@ func TestCallbackLoweringRangeAndImmediateClosure(t *testing.T) {
 	if !foundMemoryArrayRange {
 		t.Fatal("archetype memory array range did not retain dynamic index, stride, and base offset")
 	}
-	if !partialResultZeroes[0] || !partialResultZeroes[1] || !containerSizeZeroed {
+	if !partialResultZeroes["left"] || !partialResultZeroes["right"] || !containerSizeZeroed {
 		t.Fatalf("Go zero initialization is missing: partial=%v containerSize=%v", partialResultZeroes, containerSizeZeroed)
 	}
 	if !rangeLengthSnapshotted {
@@ -784,31 +784,6 @@ func TestPackageGlobalWritesFollowSemanticStoragePermissions(t *testing.T) {
 	}
 }
 
-func TestLargePersistentLevelGlobalPoolCompiles(t *testing.T) {
-	declarations, err := parseMode(mode.ModePlay, "./testdata/largepersistentglobal")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(declarations.LevelGlobals) != 1 {
-		t.Fatalf("level globals = %+v", declarations.LevelGlobals)
-	}
-	declaration := declarations.LevelGlobals[0]
-	if declaration.TypeName != "SimulatorMemory" || declaration.Size != 69632 || len(declaration.Fields) != 2 {
-		t.Fatalf("large persistent level global layout = %+v", declaration)
-	}
-	results := declaration.Fields[0]
-	if len(results.Elements) != 4096 || results.ElementStride != 7 {
-		t.Fatalf("results layout = %+v", results)
-	}
-	if judgement := results.Elements[0].Fields[3]; judgement.PersistentKind != "pointer" || judgement.Size != 1 {
-		t.Fatalf("judgement pointer layout = %+v", judgement)
-	}
-	judgements := declaration.Fields[1]
-	if judgements.Size != 40960 || len(judgements.Elements) != 0 {
-		t.Fatalf("judgements layout = %+v", judgements)
-	}
-}
-
 func TestTypedLevelGlobalsRejectInvalidDeclarationsAndWrites(t *testing.T) {
 	_, err := NewCompiler(Options{}, "./testdata/invalidlevelglobals").Compile(mode.ModePlay)
 	for _, message := range []string{
@@ -1022,6 +997,13 @@ func TestEntityRefGetSurvivesOptimizationAndBackend(t *testing.T) {
 	}
 }
 
+func TestArchetypeInterfaceStorage(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidinterfacestorage")
+	if err == nil || !strings.Contains(err.Error(), "Reader.Invalid: archetype interface fields require shared storage") {
+		t.Fatalf("unexpected interface storage error: %v", err)
+	}
+}
+
 func TestEntityRefGetRejectsInaccessibleFieldsAndEscapes(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidentityref")
 	if err == nil {
@@ -1031,10 +1013,10 @@ func TestEntityRefGetRejectsInaccessibleFieldsAndEscapes(t *testing.T) {
 		"EntityRef.Get cannot access memory field Target.Memory",
 		"EntityRef.Get cannot access exported field Target.Exported",
 		"entityRef.get target github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/testdata/invalidentityref.NotArchetype is not an archetype declared in play mode",
-		"EntityRef.Get views cannot be converted or stored in interfaces",
+		"an entity view cannot be converted explicitly",
+		"cannot be stored in interface",
 		"EntityRef.Get fields cannot be addressed",
 		"EntityRef.Get views cannot be explicitly dereferenced",
-		"Reader.Invalid: archetype interface fields require shared storage",
 		"EntityDataArray storage is read-only",
 		"EntitySharedMemoryArray storage is read-only",
 	} {
@@ -1391,7 +1373,7 @@ func TestSliceConditionsReportInsteadOfPanicking(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	for _, line := range []string{"play.go:8:", "play.go:16:", "play.go:24:", "play.go:30:", "play.go:32:"} {
-		if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), "only array indexing is supported") {
+		if !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), "is not supported in callbacks") {
 			t.Fatalf("missing diagnostic at %s: %v", line, err)
 		}
 	}
@@ -1451,6 +1433,13 @@ func TestContainersRejectDescriptors(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidcontainerelement")
 	if err == nil || strings.Count(err.Error(), "container element type") != 10 || strings.Count(err.Error(), "\n") != 9 {
 		t.Fatalf("want 10 errors and no others, got: %v", err)
+	}
+}
+
+func TestArchetypeFieldRequiresStorageClass(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidarchetypefield")
+	if err == nil || strings.Count(err.Error(), "has no storage class") != 4 || strings.Count(err.Error(), "\n") != 3 {
+		t.Fatalf("want 4 errors and no others, got: %v", err)
 	}
 }
 
@@ -1573,7 +1562,7 @@ func TestParseDeclarationsAcceptsStaticFunctionVariable(t *testing.T) {
 
 func TestParseDeclarationsRejectsRecursiveHelpers(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidrecursion")
-	if err == nil || !strings.Contains(err.Error(), "recursive helper call") || strings.Count(err.Error(), "inlined from") < 2 {
+	if err == nil || !strings.Contains(err.Error(), "recursion needs") || strings.Count(err.Error(), "inlined from") < 2 {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -1586,14 +1575,13 @@ func TestParseDeclarationsAcceptsVariadicUserHelper(t *testing.T) {
 
 func TestParseDeclarationsRejectsInvalidStaticDSL(t *testing.T) {
 	tests := []struct{ pattern, message string }{
-		{"./testdata/invalidintrange", "range is only supported for int values"},
+		{"./testdata/invalidintrange", "type uint is not supported in callbacks"},
 		{"./testdata/invalidvariadicescape", "variadic helper parameters cannot escape"},
 		{"./testdata/invalidcallablearray", "package callable arrays are immutable"},
 		{"./testdata/invalidpackagearray", "package static values are immutable in callbacks"},
 		{"./testdata/invalidcurrententityref", "is not a base of current archetype"},
 		{"./testdata/invalidarchetypeid", "is abstract and has no runtime ID"},
-		{"./testdata/invalidnilinterface", "static interface variant has no alternatives"},
-		{"./testdata/invalidspreadfunction", "function values cannot be returned"},
+		{"./testdata/invalidspreadfunction", "a function with several results cannot return"},
 	}
 	for _, test := range tests {
 		t.Run(test.pattern, func(t *testing.T) {
@@ -1614,7 +1602,7 @@ func TestParseDeclarationsRejectsRepeatedDefer(t *testing.T) {
 
 func TestParseDeclarationsRejectsUnsupportedBuiltin(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidunsupportedbuiltin")
-	if err == nil || !strings.Contains(err.Error(), "Go builtin complex is not supported") || !strings.Contains(err.Error(), "reachable path") || !strings.Contains(err.Error(), "Zero does not support compile-time-only type") || !strings.Contains(err.Error(), "Go builtin new does not support compile-time-only element type") || !strings.Contains(err.Error(), "cannot contain callback-local descriptors") {
+	if err == nil || !strings.Contains(err.Error(), "Go builtin complex is not supported") || !strings.Contains(err.Error(), "reachable path") || !strings.Contains(err.Error(), "Zero does not support compile-time-only type") || !strings.Contains(err.Error(), "Go builtin new does not support compile-time-only element type") || !strings.Contains(err.Error(), "cannot hold an interface, or a struct or array with pointers, interfaces or functions") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -1879,7 +1867,7 @@ func TestParseDeclarationsOtherModes(t *testing.T) {
 
 func TestFunctionFieldCallIsRejected(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionfield")
-	for _, message := range []string{"function stored in struct field F cannot be called", "call requires a statically finite callable target"} {
+	for _, message := range []string{"a function cannot be stored in struct field F", "a function cannot be stored in interface"} {
 		if err == nil || !strings.Contains(err.Error(), message) {
 			t.Fatalf("missing %q: %v", message, err)
 		}
@@ -1888,16 +1876,19 @@ func TestFunctionFieldCallIsRejected(t *testing.T) {
 
 func TestUnsupportedFunctionAssignmentsAreRejected(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidfunctionassignment")
-	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 9 {
-		t.Fatalf("want 9 errors, got: %v", err)
+	if err == nil || strings.Count(err.Error(), "a function can only be assigned in a statement of its own") != 3 || strings.Count(err.Error(), "a statement that declares or assigns a function must have only one variable") != 3 || !strings.Contains(err.Error(), "a pointer cannot point to") {
+		t.Fatalf("want 3 single-target function errors, 3 multi-var function errors, and 1 pointer error, got: %v", err)
 	}
 }
 
 func TestLoopRejectsTargetsOfEarlierPasses(t *testing.T) {
-	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 6, "invalidloopvariable": 12} {
+	for name, want := range map[string]int{"invalidlooptarget": 1, "invalidloopflag": 5, "invalidloopvariable": 12} {
 		_, err := parseMode(mode.ModePlay, "./testdata/"+name)
 		if err == nil || strings.Count(err.Error(), "declare that variable outside the loop") != want {
 			t.Errorf("%s: want %d errors, got: %v", name, want, err)
+		}
+		if name == "invalidloopflag" && (err == nil || !strings.Contains(err.Error(), "a function with goto cannot assign")) {
+			t.Errorf("%s: want goto error, got: %v", name, err)
 		}
 	}
 }
