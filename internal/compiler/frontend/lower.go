@@ -10301,13 +10301,23 @@ func (l *lowerer) inlineRangeYield(call *ast.CallExpr, yield *rangeYield, args [
 	}
 	yield.firstBlock = len(l.builder.Function().Blocks)
 	restore := l.enterRangeBody(yield)
+	var yielded *types.Tuple // nil for a loop over a container
+	if sequence, ok := l.typeOf(statement.X).Underlying().(*types.Signature); ok {
+		yielded = sequence.Params().At(0).Type().Underlying().(*types.Signature).Params()
+	}
 	for i, target := range targets {
 		if args[i].callable != nil {
 			l.errorAt(call, "range-over-func cannot yield callable values")
 			continue
 		}
+		value := args[i].value
+		if yielded != nil && value.interface_ == nil {
+			if parameter := l.resolveType(yielded.At(i).Type()); isInterfaceType(parameter) {
+				value = l.storeInterfaceValue(l.newInterfaceVarValue("range.value", parameter, call), value, call)
+			}
+		}
 		// Unlike a loop over an array, Go assigns these one after the other.
-		l.assignRangeValue(target, statement.Tok, args[i].value)
+		l.assignRangeValue(target, statement.Tok, value)
 	}
 	defer l.renewGotoTargets(yield.owner, statement.Body)()
 	result := l.alloc("range.yield", types.Typ[types.Bool])

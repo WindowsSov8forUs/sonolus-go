@@ -724,3 +724,15 @@ func TestTypedNilEntityPointerToInterface(t *testing.T) {
 		},
 	})
 }
+
+func TestRangeOverFuncYieldInterfaceConversion(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "yield_converts_concrete_and_nil_to_interface_param",
+			top:  "type Valuer interface{ Val() float64 }\ntype Num float64\nfunc (x Num) Val() float64 { return float64(x) }\ntype Pair struct{ A, B float64 }\nfunc (p Pair) Val() float64 { return p.A + p.B }\nfunc items(yield func(Valuer) bool) {\n\tif !yield(Num(4)) { return }\n\tif !yield(nil) { return }\n\t_ = yield(Pair{2, 7})\n}",
+			body: "sum := 0.0\nnils := 0.0\nfor v := range items {\n\tif v == nil {\n\t\tnils++\n\t} else {\n\t\tsum += v.Val()\n\t}\n}\nn.Out = sum*10 + nils",
+			in:   0,
+			want: 131,
+		},
+	})
+}
