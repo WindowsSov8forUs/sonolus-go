@@ -256,6 +256,9 @@ func parseArchetype(packagesByTypes map[*types.Package]*packages.Package, pkg *p
 	if name == "" {
 		name = named.Obj().Name()
 	}
+	if primary, ok, _ := primaryDeclarationMarker(named); ok {
+		checkNames(pkg, primary.field, &errs, name)
+	}
 	if abstract {
 		if _, exists := marker.Items["name"]; exists {
 			errs = append(errs, fmt.Errorf("%s: abstract archetype cannot declare a runtime name", named.Obj().Name()))
@@ -539,6 +542,7 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 	}
 	externalNames := []string(nil)
 	if storage == "imported" || storage == "exported" {
+		checkNames(pkg, field, &c.errs, externalName)
 		externalNames, err = flattenedFieldNames(field.Type(), externalName)
 		if err != nil {
 			c.errs = append(c.errs, fmt.Errorf("%s: %w", fieldPath, err))

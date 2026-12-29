@@ -448,6 +448,7 @@ func addResource(out *ModeDeclarations, spec resourceDeclarationSpec, tracer *so
 			}
 			continue
 		}
+		checkNames(spec.pkg, spec.value, &errs, fieldNames...)
 		for index, name := range fieldNames {
 			label := field.Name()
 			if len(fieldNames) > 1 {

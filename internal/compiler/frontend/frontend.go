@@ -200,7 +200,7 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 					continue
 				}
 				configurationFound = true
-				cfg, optionIDs, defaults, cfgErrs := parseConfiguration(named, vars[0], tracer)
+				cfg, optionIDs, defaults, cfgErrs := parseConfiguration(p, named, vars[0], tracer)
 				errs = append(errs, cfgErrs...)
 				out.Configuration = &ConfigurationDeclaration{
 					Mode:        m,

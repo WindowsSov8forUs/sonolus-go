@@ -6,6 +6,8 @@ import (
 	"go/types"
 	"math"
 
+	"golang.org/x/tools/go/packages"
+
 	"github.com/WindowsSov8forUs/sonolus-core-go/core"
 	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/catalog"
@@ -424,7 +426,7 @@ func optionBaseOf(option resource.EngineConfigurationOption) resource.EngineConf
 	return resource.EngineConfigurationOptionBase{}
 }
 
-func parseConfiguration(named *types.Named, singleton *types.Var, tracer *source.ASTTracer) (*resource.EngineConfiguration, map[*types.Var]int, map[*types.Var]float64, []error) {
+func parseConfiguration(pkg *packages.Package, named *types.Named, singleton *types.Var, tracer *source.ASTTracer) (*resource.EngineConfiguration, map[*types.Var]int, map[*types.Var]float64, []error) {
 	cfg := &resource.EngineConfiguration{Options: []resource.EngineConfigurationOption{}, UI: defaultConfigurationUI()}
 	optionIDs := map[*types.Var]int{}
 	defaults := map[*types.Var]float64{}
@@ -511,6 +513,7 @@ func parseConfiguration(named *types.Named, singleton *types.Var, tracer *source
 					continue
 				}
 				seen[name] = true
+				checkNames(pkg, singleton, &errs, name)
 				cfg.OptionCategories = append(cfg.OptionCategories, resource.EngineConfigurationOptionCategory{Name: name, Title: core.Text(title)})
 			}
 			continue
@@ -547,6 +550,7 @@ func parseConfiguration(named *types.Named, singleton *types.Var, tracer *source
 					continue
 				}
 				seen[text] = true
+				checkNames(pkg, singleton, &errs, text)
 				cfg.ReplayFallbackOptionNames = append(cfg.ReplayFallbackOptionNames, core.Text(text))
 			}
 			continue
@@ -570,6 +574,7 @@ func parseConfiguration(named *types.Named, singleton *types.Var, tracer *source
 			errs = append(errs, fmt.Errorf("%s: %w", call.Pos, err))
 			continue
 		}
+		checkNames(pkg, singleton, &errs, string(base.Name), base.Category)
 		if externalNames[string(base.Name)] {
 			errs = append(errs, fmt.Errorf("configuration.%s: duplicate option name %q", field.Name(), base.Name))
 		} else {
@@ -619,6 +624,7 @@ func parseConfiguration(named *types.Named, singleton *types.Var, tracer *source
 						valuesOK = false
 						continue
 					}
+					checkNames(pkg, singleton, &errs, text)
 					values = append(values, core.Text(text))
 				}
 			}

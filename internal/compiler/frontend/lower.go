@@ -353,6 +353,13 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 		return lowerValue{}, false
 	}
 	target := l.resolveType(variable.Type())
+	if variable.Parent() != variable.Pkg().Scope() {
+		return lowerValue{}, false
+	}
+	owner := l.packages[variable.Pkg()]
+	if owner == nil {
+		return lowerValue{}, false
+	}
 	if l.containsAggregateDescriptor(target) {
 		l.errorAt(node, "%s", scopePackageDescriptorVarError(variable.Name()))
 		return l.placeholderValue(target, node), true
@@ -364,10 +371,10 @@ func (l *lowerer) packageStaticValue(object types.Object, node ast.Node) (lowerV
 			return lowerValue{}, false
 		}
 	default:
-		return lowerValue{}, false
-	}
-	owner := l.packages[variable.Pkg()]
-	if owner == nil {
+		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, target); bad {
+			l.errorAt(node, "%s", msg)
+			return l.placeholderValue(target, node), true
+		}
 		return lowerValue{}, false
 	}
 	binding, err := source.NewASTTracer(owner).EvalObject(variable)
@@ -4519,6 +4526,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			lowerOperand = l.addressOperand
 		}
 		v := lowerOperand(n.X)
+		if v.poisoned {
+			return l.placeholderValue(l.typeOf(n), n)
+		}
 		if v.entity != nil && upcast && len(v.slots) == 1 {
 			// &view.Base: a view of the same entity typed as its base
 			return lowerValue{type_: l.typeOf(n), slots: v.slots, entity: v.entity}
@@ -4592,6 +4602,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			}
 		}
 		a := l.expr(n.X)
+		if a.poisoned {
+			return l.placeholderValue(l.typeOf(n), n)
+		}
 		aCur := a.isCurrentEntity
 		if a.entity != nil {
 			a = l.allocEntityView("binary.left.entity", a, n.X)
@@ -4599,6 +4612,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			a = l.materialize("binary.left", a, n.X)
 		}
 		b := l.expr(n.Y)
+		if b.poisoned {
+			return l.placeholderValue(l.typeOf(n), n)
+		}
 		bCur := b.isCurrentEntity
 		if n.Op == token.EQL || n.Op == token.NEQ {
 			target := l.typeOf(n.X)
@@ -4836,6 +4852,9 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 
 // element selects an element of an array, a variadic parameter or a stream array.
 func (l *lowerer) element(n *ast.IndexExpr, base, index lowerValue) lowerValue {
+	if base.poisoned || index.poisoned {
+		return l.placeholderValue(l.typeOf(n), n)
+	}
 	if base.variadic != nil && base.variadic.array != nil {
 		base = *base.variadic.array
 	}
@@ -7094,6 +7113,9 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 	}
 	value := l.expr(n.Args[0])
 	result := lowerValue{type_: l.typeOf(n)}
+	if value.poisoned {
+		return l.placeholderValue(result.type_, n)
+	}
 	if value.variadic != nil {
 		result.slots = []ir.Expr{ir.Const{Value: float64(len(value.variadic.elements))}}
 		return result

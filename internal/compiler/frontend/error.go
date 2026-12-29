@@ -3,7 +3,10 @@ package frontend
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
+	"go/types"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 
@@ -23,6 +26,35 @@ func (err *ErrTypeParseFailed) Error() string {
 		err.Pos.Filename, err.Pos.Line, err.Pos.Column,
 		source.TypeSpecString(err.TypeSpec), err.Msg,
 	)
+}
+
+// Check names before encoding: JSON replaces invalid bytes with U+FFFD,
+// which can turn two distinct names into the same string.
+func checkNames(pkg *packages.Package, owner *types.Var, errs *[]error, names ...string) {
+	for _, name := range names {
+		if utf8.ValidString(name) {
+			continue
+		}
+		pos := owner.Pos()
+		if !owner.IsField() {
+			if expr, ok := variableInitializer(pkg, owner); ok {
+				ast.Inspect(expr, func(n ast.Node) bool {
+					if pos != owner.Pos() {
+						return false
+					}
+					if e, ok := n.(ast.Expr); ok {
+						v := pkg.TypesInfo.Types[e].Value
+						if v != nil && v.Kind() == constant.String && constant.StringVal(v) == name {
+							pos = e.Pos()
+							return false
+						}
+					}
+					return true
+				})
+			}
+		}
+		*errs = append(*errs, declarationError(pkg, pos, "invalid UTF-8 in name %q; use valid UTF-8 text", name))
+	}
 }
 
 func declarationLocation(pkg *packages.Package, pos token.Pos) string {
