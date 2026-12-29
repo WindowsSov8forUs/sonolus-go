@@ -691,3 +691,20 @@ func TestRangeOverInt64(t *testing.T) {
 		},
 	})
 }
+
+func TestNilArrayPointerRangeElementRead(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "blank_value_or_zero_len_nil_array_pointer_completes",
+			body: "sum := 0.0\nfor i, _ := range (*[3]float64)(nil) {\n\tsum += float64(i) + 1\n}\nfor _, v := range (*[0]float64)(nil) {\n\tsum += v + 100\n}\nn.Out = sum + 10",
+			in:   0,
+			want: 16,
+		},
+		{
+			name: "reading_nonempty_nil_array_pointer_terminates",
+			body: "n.Out = 27\nfor _, v := range (*[2]float64)(nil) {\n\tn.Out += v + 10\n}\nn.Out = 99",
+			in:   0,
+			want: 27,
+		},
+	})
+}

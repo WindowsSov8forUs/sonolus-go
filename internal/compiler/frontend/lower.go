@@ -12480,10 +12480,11 @@ func (l *lowerer) rangeStmt(n *ast.RangeStmt, label string) {
 	if pointer, ok := types.Unalias(collection.type_).(*types.Pointer); ok {
 		if array, arrayOK := types.Unalias(pointer.Elem()).Underlying().(*types.Array); arrayOK {
 			pointerArray = array
-			if n.Value != nil && collection.nilPointer {
-				l.terminateRuntime(n.X, "nil pointer dereference")
-			}
 			if !blankExpr(n.Value) {
+				if collection.nilPointer && array.Len() != 0 {
+					l.terminateRuntime(n.X, "nil pointer dereference")
+					return
+				}
 				// The pointer is read once, the array in every pass.
 				switch {
 				case collection.pointer != nil || collection.persistentPointer != nil:
