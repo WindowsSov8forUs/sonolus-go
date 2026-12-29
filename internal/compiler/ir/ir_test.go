@@ -222,7 +222,7 @@ func TestValidateRejectsWriteOnlyLoad(t *testing.T) {
 		Blocks: []*Block{{ID: 0, Terminator: Return{Value: Value{Type: Type{Slots: 1}, Slots: []Expr{Load{Place: MemoryPlace{Storage: "exported", Index: Const{}, Write: true}}}}}}},
 		Result: Type{Slots: 1},
 	}
-	if err := Validate(fn); err == nil || !strings.Contains(err.Error(), "write-only") {
+	if err := Validate(fn); err == nil || !strings.Contains(err.Error(), "can only be written") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

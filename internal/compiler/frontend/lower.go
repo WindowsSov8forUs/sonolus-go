@@ -3807,6 +3807,9 @@ func (l *lowerer) store(dst, src lowerValue, node ast.Node) {
 		l.storeAggregatePointerLoad(dst.aggregateLoad, src, node)
 		return
 	}
+	if dst.poisoned || src.poisoned {
+		return
+	}
 	if len(dst.places) != len(src.slots) {
 		if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, dst.type_); bad {
 			l.errorAt(node, "%s", msg)
@@ -4310,12 +4313,14 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	if typed, ok := l.pkg.TypesInfo.Types[expr]; ok && typed.Value != nil && !isCall {
 		value, representable := constantExpr(typed.Value)
 		if !representable {
-			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, l.resolveType(typed.Type)); bad {
+			if named, ok := namedType(typed.Type); ok && (typeID(named) == rootID("EaseDirection") || typeID(named) == rootID("EaseCurve")) {
+				l.errorAt(expr, "%s", easeError)
+			} else if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, l.resolveType(typed.Type)); bad {
 				l.errorAt(expr, "%s", msg)
 			} else {
 				l.errorAt(expr, "constant is not representable at runtime")
 			}
-			return lowerValue{}
+			return l.placeholderValue(typed.Type, expr)
 		}
 		return lowerValue{type_: typed.Type, slots: []ir.Expr{value}}
 	}
@@ -5361,6 +5366,19 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 		}
 		return out
 	}
+	if array, ok := types.Unalias(t).Underlying().(*types.Array); ok {
+		if pointer, ok := types.Unalias(array.Elem()).(*types.Pointer); ok {
+			for _, element := range n.Elts {
+				if keyed, ok := element.(*ast.KeyValueExpr); ok {
+					element = keyed.Value
+				}
+				if _, implicit := element.(*ast.CompositeLit); implicit {
+					l.errorAt(element, "an element of type *%s must be written as &%[1]s{...}", types.TypeString(pointer.Elem(), types.RelativeTo(l.pkg.Types)))
+					return l.placeholderValue(t, n)
+				}
+			}
+		}
+	}
 	if l.containsAggregateDescriptor(t) {
 		return l.aggregateComposite(n, t)
 	}
@@ -6333,7 +6351,7 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			return lowerValue{}
 		case "sonolus.Assert", "sonolus.Require", "sonolus.StaticAssert":
 			if len(n.Args) != 2 {
-				l.errorAt(n, "%s requires condition and message", symbol.Name)
+				l.errorAt(n, "%s needs a condition and a constant message, written one by one; store the condition in a variable first", symbol.Name)
 				return lowerValue{}
 			}
 			messageValue := l.pkg.TypesInfo.Types[n.Args[1]].Value
@@ -7258,7 +7276,7 @@ func (l *lowerer) dropViewGuards() {
 func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, reference lowerValue) lowerValue {
 	if reference.entity == nil || len(reference.slots) != 1 {
 		l.errorAt(node, "EntityRef.Get view requires exactly one entity index slot")
-		return zeroValue(object.Type())
+		return l.placeholderValue(object.Type(), node)
 	}
 	var declaration *FieldDeclaration
 	for _, candidate := range reference.entity.binding.declaration.Fields {
@@ -7268,8 +7286,8 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 		}
 	}
 	if declaration == nil {
-		l.errorAt(node, "EntityRef.Get field %s is not part of archetype %s", object.Name(), reference.entity.binding.declaration.Name)
-		return zeroValue(object.Type())
+		l.errorAt(node, "field %s of archetype %s has no archetype tag, so it cannot be used through EntityRef.Get; add one, for example `archetype:\"shared\"`", object.Name(), reference.entity.binding.declaration.Name)
+		return l.placeholderValue(object.Type(), node)
 	}
 	l.guardView(node, reference)
 	storage := ""
@@ -7288,13 +7306,13 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 		}
 	case "memory":
 		l.errorAt(node, "EntityRef.Get cannot access memory field %s.%s", reference.entity.binding.declaration.Name, declaration.GoName)
-		return zeroValue(declaration.Type)
+		return l.placeholderValue(declaration.Type, node)
 	case "exported":
 		l.errorAt(node, "EntityRef.Get cannot access exported field %s.%s", reference.entity.binding.declaration.Name, declaration.GoName)
-		return zeroValue(declaration.Type)
+		return l.placeholderValue(declaration.Type, node)
 	default:
 		l.errorAt(node, "EntityRef.Get field %s.%s has unsupported storage %q", reference.entity.binding.declaration.Name, declaration.GoName, declaration.Storage)
-		return zeroValue(declaration.Type)
+		return l.placeholderValue(declaration.Type, node)
 	}
 	if declaration.ContainerKind != "" {
 		// A container value keeps this address, so it must not follow a view that is
@@ -7323,9 +7341,11 @@ func (l *lowerer) entityReferenceField(node ast.Node, object *types.Var, referen
 	return value
 }
 
+const easeError = "an Ease direction or curve cannot be stored or passed on; write it as a constant in the call, e.g. sonolus.Ease(sonolus.EaseIn, sonolus.EaseSine, x), and choose between calls with if or switch"
+
 func (l *lowerer) easeCall(n *ast.CallExpr) lowerValue {
 	if len(n.Args) != 3 {
-		l.errorAt(n, "Ease requires direction, curve, and value")
+		l.errorAt(n, "%s", easeError)
 		return zeroValue(l.typeOf(n))
 	}
 	constantString := func(expr ast.Expr) (string, bool) {
@@ -7338,7 +7358,9 @@ func (l *lowerer) easeCall(n *ast.CallExpr) lowerValue {
 	direction, okDirection := constantString(n.Args[0])
 	curve, okCurve := constantString(n.Args[1])
 	if !okDirection || !okCurve {
-		l.errorAt(n, "Ease direction and curve must be compile-time constants")
+		if len(l.errs) == 0 {
+			l.errorAt(n, "%s", easeError)
+		}
 		return zeroValue(l.typeOf(n))
 	}
 	name := "Ease" + direction + curve
@@ -12083,7 +12105,7 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 		destinations[i] = destination
 	}
 	for i, lhs := range n.Lhs {
-		if skipStore[i] {
+		if skipStore[i] || destinations[i].poisoned {
 			continue
 		}
 		if newObjects[i] == nil {

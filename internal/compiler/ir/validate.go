@@ -361,6 +361,9 @@ func validateExpr(expr Expr, fn *Function) error {
 			return err
 		}
 		if memory, ok := value.Place.(MemoryPlace); ok && !memory.Read {
+			if memory.Storage == "exported" {
+				return fmt.Errorf("an exported field can only be written: assign it by name (n.X = 1) or pass &n.X to a function; to copy an archetype, copy its other fields one by one")
+			}
 			return fmt.Errorf("%s storage is write-only", memory.Storage)
 		}
 		return nil

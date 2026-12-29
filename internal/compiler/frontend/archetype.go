@@ -410,7 +410,7 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 			c.errs = append(c.errs, fmt.Errorf("%s: default is only valid for imported fields", fieldPath))
 		} else if size != 1 {
 			c.errs = append(c.errs, fmt.Errorf("%s: default is only valid for single-slot imported fields", fieldPath))
-		} else if value, err := strconv.ParseFloat(raw, 64); err != nil {
+		} else if value, err := strconv.ParseFloat(raw, 64); err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 			c.errs = append(c.errs, fmt.Errorf("%s: invalid default %q", fieldPath, raw))
 		} else {
 			def = value
@@ -582,6 +582,10 @@ func lowerArchetypeCallbacks(packagesByTypes map[*types.Package]*packages.Packag
 			continue
 		}
 		foundOrders[key] = true
+		if receiver, ok := namedType(fn.Signature().Recv().Type()); ok && receiver.TypeArgs().Len() != 0 {
+			errs = append(errs, fmt.Errorf("%s.%s: the generic type %s cannot have callbacks; declare %[2]s on %[1]s and call a method of %[3]s from it", result.Named.Obj().Name(), fn.Name(), receiver.Origin().Obj().Name()))
+			continue
+		}
 		callbackPkg := packagesByTypes[fn.Pkg()]
 		if callbackPkg == nil {
 			callbackPkg = pkg

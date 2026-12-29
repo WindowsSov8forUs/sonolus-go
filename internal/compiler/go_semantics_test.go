@@ -749,3 +749,53 @@ func TestFloatConstantCombinePreservesSemantics(t *testing.T) {
 		},
 	})
 }
+
+func TestUnsupportedConstructClearDiagnostics(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "stored_ease_direction",
+			imports: sonolusImp,
+			body:    "d := sonolus.EaseIn\n_ = d",
+			wantErr: "an Ease direction or curve cannot be stored or passed on",
+		},
+		{
+			name:    "spread_assert_call",
+			imports: sonolusImp,
+			top:     "func pair() (bool, string) { return true, \"m\" }",
+			body:    "sonolus.Assert(pair())",
+			wantErr: "Assert needs a condition and a constant message, written one by one; store the condition in a variable first",
+		},
+		{
+			name:    "pointer_array_elided_amp",
+			top:     "type Box struct{ X float64 }",
+			body:    "ps := [2]*Box{{1}, {2}}\nn.Out = ps[0].X",
+			wantErr: "an element of type *Box must be written as &Box{...}",
+		},
+		{
+			name:    "imported_nan_default",
+			top:     "type BadDefault struct {\n\tplay.Archetype `archetype:\"name=BadDefault\"`\n\tV float64 `archetype:\"imported,default=NaN\"`\n}",
+			body:    "n.Out = 1",
+			wantErr: "invalid default \"NaN\"",
+		},
+		{
+			name:    "view_untagged_field_write",
+			imports: sonolusImp,
+			top:     "type Other struct {\n\tplay.Archetype `archetype:\"name=Other\"`\n\tUntagged float64\n}",
+			body:    "sonolus.EntityRef[Other]{Index: 1}.Get().Untagged = 7",
+			wantErr: "field Untagged of archetype Other has no archetype tag, so it cannot be used through EntityRef.Get",
+		},
+		{
+			name:    "generic_mixin_callback",
+			top:     "type Mix[T any] struct { V float64 `archetype:\"memory\"` }\nfunc (m *Mix[T]) UpdateParallel() { m.V = 1 }\ntype Holder struct {\n\tplay.Archetype `archetype:\"name=Holder\"`\n\tMix[float64]\n}",
+			body:    "n.Out = 1",
+			wantErr: "Holder.UpdateParallel: the generic type Mix cannot have callbacks",
+		},
+		{
+			name:    "read_write_only_exported_field",
+			top:     "type OutArch struct {\n\tplay.Archetype `archetype:\"name=OutArch\"`\n\tExp float64 `archetype:\"exported\"`\n\tMem float64 `archetype:\"memory\"`\n}\nfunc (o *OutArch) UpdateSequential() { o.Mem = o.Exp }",
+			body:    "n.Out = 1",
+			wantErr: "an exported field can only be written",
+		},
+	})
+}
