@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -25,8 +26,12 @@ func main() {
 
 func runCLI(args []string) error {
 	if len(args) == 0 {
-		usage()
+		usage(os.Stderr)
 		return fmt.Errorf("command is required")
+	}
+	if len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		usage(os.Stdout)
+		return nil
 	}
 	if args[0] == "-version" || args[0] == "--version" || args[0] == "version" {
 		fmt.Println(currentBuildMetadata())
@@ -119,7 +124,7 @@ func runCLI(args []string) error {
 		}
 		return cmdDev(flags.Args(), *out, *addr, *optimization, *rom, *checks, *stats)
 	default:
-		usage()
+		usage(os.Stderr)
 		return fmt.Errorf("unknown command %q", command)
 	}
 }
@@ -130,16 +135,17 @@ func commandFlags(command string) *flag.FlagSet {
 	return flags
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sonolus-go mod init [-sonolus-version <v2.x.y>] <module-name> [project-directory]")
-	fmt.Fprintln(os.Stderr, "       sonolus-go work init [module-directory...]")
-	fmt.Fprintln(os.Stderr, "       sonolus-go init [engine-directory]")
-	fmt.Fprintln(os.Stderr, "       sonolus-go build [-o <name>] [-m <mode>] [-O 0|1|2] [-runtime-checks <level>] <package-pattern>...")
-	fmt.Fprintln(os.Stderr, "       sonolus-go vet [-m <mode>] [-O 0|1|2] [-rom <file>] [-runtime-checks <level>] [-stats] <package-pattern>...")
-	fmt.Fprintln(os.Stderr, "       sonolus-go list <package-pattern>...")
-	fmt.Fprintln(os.Stderr, "       sonolus-go dev [-o <name>] [-addr <:8080>] [-O 0|1|2] [-rom <file>] [-runtime-checks <level>] <package-pattern>...")
-	fmt.Fprintln(os.Stderr, "  build modes: play, watch, preview, tutorial, all (default)")
-	fmt.Fprintln(os.Stderr, "  opt levels:  0=minimal, 1=fast, 2=standard (default)")
+func usage(w io.Writer) {
+	fmt.Fprintln(w, "usage: sonolus-go mod init [-sonolus-version <v2.x.y>] <module-name> [project-directory]")
+	fmt.Fprintln(w, "       sonolus-go work init [module-directory...]")
+	fmt.Fprintln(w, "       sonolus-go init [engine-directory]")
+	fmt.Fprintln(w, "       sonolus-go build [-o <name>] [-m <mode>] [-O 0|1|2] [-rom <file>] [-runtime-checks <level>] [-stats] <package-pattern>...")
+	fmt.Fprintln(w, "       sonolus-go vet [-m <mode>] [-O 0|1|2] [-rom <file>] [-runtime-checks <level>] [-stats] <package-pattern>...")
+	fmt.Fprintln(w, "       sonolus-go list <package-pattern>...")
+	fmt.Fprintln(w, "       sonolus-go dev [-o <name>] [-addr <:8080>] [-O 0|1|2] [-rom <file>] [-runtime-checks <level>] [-stats] <package-pattern>...")
+	fmt.Fprintln(w, "       sonolus-go version")
+	fmt.Fprintln(w, "  build modes: play, watch, preview, tutorial, all (default)")
+	fmt.Fprintln(w, "  opt levels:  0=minimal, 1=fast, 2=standard (default)")
 }
 
 func fatalf(format string, args ...any) {
