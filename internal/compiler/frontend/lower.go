@@ -2114,7 +2114,22 @@ func (l *lowerer) runtimeTypeOf(t types.Type) ir.Type {
 
 // typeOf is the type of expression in the instance that is being lowered.
 func (l *lowerer) typeOf(expression ast.Expr) types.Type {
-	return l.resolveType(l.pkg.TypesInfo.TypeOf(expression))
+	return l.resolveType(typeWithin(l.pkg, expression))
+}
+
+// typeWithin returns the type of an expression of pkg. A call that the lowerer makes
+// up, such as that of the comparator of SortFunc, has only the type of its function.
+func typeWithin(pkg *packages.Package, expression ast.Expr) types.Type {
+	call, ok := expression.(*ast.CallExpr)
+	if !ok || pkg.TypesInfo.Types[call].Type != nil {
+		return pkg.TypesInfo.TypeOf(expression)
+	}
+	if function := pkg.TypesInfo.TypeOf(call.Fun); function != nil {
+		if signature, ok := function.Underlying().(*types.Signature); ok && signature.Results().Len() == 1 {
+			return signature.Results().At(0).Type()
+		}
+	}
+	return nil
 }
 
 func (l *lowerer) resolveType(t types.Type) types.Type {
@@ -8058,8 +8073,10 @@ func (l *lowerer) sortContainerValue(n *ast.CallExpr, receiver lowerValue, compa
 		return lowerValue{}
 	}
 	c := receiver.container
+	// The comparator is called with its own signature, not the one of SortFunc.
+	comparison := &ast.CallExpr{Fun: n.Args[len(n.Args)-1]}
 	if c.capacity > 16 {
-		return l.mergeSortContainerValue(n, receiver, comparator)
+		return l.mergeSortContainerValue(n, comparison, receiver, comparator)
 	}
 	index := l.allocZeroed("container.sort.index", types.Typ[types.Int], n)
 	cursor := l.allocZeroed("container.sort.cursor", types.Typ[types.Int], n)
@@ -8077,9 +8094,7 @@ func (l *lowerer) sortContainerValue(n *ast.CallExpr, receiver lowerValue, compa
 	l.setCurrent(compare)
 	previousIndex := l.pure(resource.RuntimeFunctionSubtract, n, cursor.slots[0], ir.Const{Value: 1})
 	previous := l.materialize("sort.previous", l.containerElement(n, c, previousIndex, 0, c.stride, c.element), n)
-	typedComparator := *comparator
-	typedComparator.resultType = types.Typ[types.Bool]
-	less := l.inlineStaticCallable(n, &typedComparator, []callArgument{{value: key}, {value: previous}})
+	less := l.inlineStaticCallable(comparison, comparator, []callArgument{{value: key}, {value: previous}})
 	if len(less.slots) != 1 {
 		l.errorAt(n, "VarArray.SortFunc comparator must return bool")
 		l.jump(exit)
@@ -10464,10 +10479,10 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	}
 	recursionKey, prevFrameIdx, active, recOK := l.checkRecursion(call, literal, false, sig, args)
 	if !recOK {
-		return l.placeholderValue(l.resolveType(oldPkg.TypesInfo.TypeOf(call)), call)
+		return l.placeholderValue(l.resolveType(typeWithin(oldPkg, call)), call)
 	}
 	if !l.checkFuncScopeLiteral(l.pkg, literal, sig) {
-		return l.placeholderValue(l.resolveType(oldPkg.TypesInfo.TypeOf(call)), call)
+		return l.placeholderValue(l.resolveType(typeWithin(oldPkg, call)), call)
 	}
 	if active {
 		l.callStack[recursionKey] = true
@@ -10492,7 +10507,7 @@ func (l *lowerer) inlineLiteralArguments(call *ast.CallExpr, callable *staticCal
 	l.prepareValueParameterUsage(frame, literal.Body)
 	resultType := callable.resultType
 	if resultType == nil {
-		resultType = l.resolveType(oldPkg.TypesInfo.TypeOf(call))
+		resultType = l.resolveType(typeWithin(oldPkg, call))
 	}
 	if !namedResults(literal.Type) {
 		l.newFrameResult(frame, "closure", resultType, call)

@@ -12,7 +12,7 @@ import (
 // mergeSortContainerValue emits a stable, in-place divide-and-rotate merge
 // sort. Processing the smaller subproblem first bounds the pending stack by
 // log2(capacity), independent of element width. No full-array scratch is used.
-func (l *lowerer) mergeSortContainerValue(n *ast.CallExpr, receiver lowerValue, comparator *staticCallable) lowerValue {
+func (l *lowerer) mergeSortContainerValue(n, comparison *ast.CallExpr, receiver lowerValue, comparator *staticCallable) lowerValue {
 	c := receiver.container
 	integer := types.Typ[types.Int]
 	constant := func(v int) ir.Expr { return ir.Const{Value: float64(v)} }
@@ -28,9 +28,7 @@ func (l *lowerer) mergeSortContainerValue(n *ast.CallExpr, receiver lowerValue, 
 	less := func(left, right ir.Expr) ir.Expr {
 		a := l.materialize("sort.left", element(left), n)
 		b := l.materialize("sort.right", element(right), n)
-		typed := *comparator
-		typed.resultType = types.Typ[types.Bool]
-		result := l.inlineStaticCallable(n, &typed, []callArgument{{value: a}, {value: b}})
+		result := l.inlineStaticCallable(comparison, comparator, []callArgument{{value: a}, {value: b}})
 		if len(result.slots) != 1 {
 			l.errorAt(n, "VarArray.SortFunc comparator must return bool")
 			return ir.Const{}

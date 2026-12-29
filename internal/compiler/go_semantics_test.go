@@ -636,3 +636,17 @@ func TestStandardAndNativeCallValues(t *testing.T) {
 		},
 	})
 }
+
+func TestSortFuncNamedAndMethodComparators(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "named_func_method_value_and_method_expr",
+			imports: sonolusImp,
+			top:     "type Order struct{ Asc bool }\nfunc lessDesc(a, b float64) bool { return a > b }\nfunc (o Order) Less(a, b float64) bool {\n\tif o.Asc { return a < b }\n\treturn a > b\n}",
+			body:    "v := sonolus.NewVarArray[float64](4)\nv.Append(3)\nv.Append(1)\nv.Append(2)\ncmp := func(a, b float64) bool { return a < b }\nif n.In > 0 {\n\tcmp = lessDesc\n}\nsonolus.VarArray[float64].SortFunc(v, cmp)\nd0 := v.Get(0)\nv.SortFunc(Order{Asc: true}.Less)\nn.Out = d0*10 + v.Get(0)",
+			in:      1,
+			want:    31,
+		},
+	})
+}
