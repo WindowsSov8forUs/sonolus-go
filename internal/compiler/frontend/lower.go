@@ -5797,7 +5797,7 @@ func (l *lowerer) staticCallable(expr ast.Expr) (*staticCallable, bool) {
 				}
 				values[index] = argument.value
 			}
-			return l.runtimeCall(call, symbol.Runtime, true, symbol.Prefix, values, symbol.Suffix...)
+			return l.standardCall(call, symbol, values)
 		}}, true
 	}
 	return &staticCallable{function: fn, pkg: l.packages[fn.Pkg()], substitutions: l.callableTypeSubstitutions(fn, expr)}, true
@@ -5867,6 +5867,10 @@ func (l *lowerer) catalogCallable(symbol *catalog.Symbol, bound *callArgument, m
 			if argument.callable != nil {
 				l.errorAt(call, "Sonolus API %s does not accept a callable argument through this method value", symbol.Key())
 				return zeroValue(l.typeOf(call))
+			}
+			if argument.value.variadic != nil {
+				values = append(values, argument.value.variadic.elements...)
+				continue
 			}
 			values = append(values, argument.value)
 		}
@@ -5938,12 +5942,11 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 	}
 	for i, argument := range call.Args {
 		if call.Ellipsis.IsValid() && i == len(call.Args)-1 {
-			value := l.expr(argument)
-			if value.variadic == nil {
-				l.errorAt(argument, "ellipsis expansion requires a variadic helper parameter")
-				continue
+			if value, ok := l.variadicParameter(argument); ok {
+				args = append(args, callArgument{value: value})
+			} else {
+				l.errorAt(argument, "%s", ellipsisError)
 			}
-			args = append(args, callArgument{value: value})
 			continue
 		}
 		if isFunctionType(l.typeOf(argument)) || l.pkg.TypesInfo.Types[argument].IsNil() && isFunctionType(l.parameterType(call, i)) {
@@ -5958,6 +5961,72 @@ func (l *lowerer) userCallArguments(call *ast.CallExpr, receiver []callArgument)
 		args = append(args, callArgument{value: l.materializeVar("call.arg", l.typed(l.expr(argument), l.parameterType(call, i)), argument)})
 	}
 	return args
+}
+
+const ellipsisError = "only a whole variadic parameter can be passed on with ...; write the arguments one by one"
+
+// variadicParameter returns the value of a variadic parameter named by expr.
+func (l *lowerer) variadicParameter(expr ast.Expr) (lowerValue, bool) {
+	name, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return lowerValue{}, false
+	}
+	value, _ := l.lookup(l.pkg.TypesInfo.Uses[name])
+	return value, value.variadic != nil
+}
+
+// variadicElements returns the values that xs... passes to a Sonolus function: the
+// elements of a variadic parameter, or of an array sliced at constant positions.
+func (l *lowerer) variadicElements(argument ast.Expr) []lowerValue {
+	slice, sliced := ast.Unparen(argument).(*ast.SliceExpr)
+	if !sliced {
+		value, ok := l.variadicParameter(argument)
+		if !ok {
+			l.errorAt(argument, "%s", ellipsisError)
+			return nil
+		}
+		return value.variadic.elements
+	}
+	bounds := [2]int64{}
+	base, ok := l.variadicParameter(slice.X)
+	if array := arrayWithin(l.typeOf(slice.X)); array != nil {
+		operand := slice.X
+		if isPointerType(l.typeOf(operand)) {
+			// p[a:b] reads *p, even when it has no elements.
+			operand = &ast.StarExpr{Star: operand.Pos(), X: operand}
+		}
+		base = l.expr(operand)
+		bounds[1] = array.Len()
+	} else if ok {
+		bounds[1] = int64(len(base.variadic.elements))
+	} else {
+		l.errorAt(argument, "%s", ellipsisError)
+		return nil
+	}
+	for index, bound := range []ast.Expr{slice.Low, slice.High} {
+		if bound == nil {
+			continue
+		}
+		value := l.pkg.TypesInfo.Types[bound].Value
+		if value == nil {
+			l.errorAt(bound, "a slice passed with ... requires constant bounds")
+			return nil
+		}
+		bounds[index], _ = constant.Int64Val(constant.ToInt(value))
+	}
+	if base.variadic != nil {
+		if bounds[0] > bounds[1] || bounds[1] > int64(len(base.variadic.elements)) {
+			l.panics(slice, "slice bounds out of range", l.typeOf(slice))
+			return nil
+		}
+		return base.variadic.elements[bounds[0]:bounds[1]]
+	}
+	elements := []lowerValue{}
+	for position := bounds[0]; position < bounds[1]; position++ {
+		index := scalarValue(ir.Const{Value: float64(position)}, types.Typ[types.Int])
+		elements = append(elements, l.element(&ast.IndexExpr{X: slice.X, Index: slice.X}, base, index))
+	}
+	return elements
 }
 
 // copyArgument gives an argument that is used later its own copy of the variable
@@ -6318,6 +6387,12 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 		}
 	} else {
 		for index, arg := range n.Args {
+			if n.Ellipsis.IsValid() && index == len(n.Args)-1 {
+				for _, value := range l.variadicElements(arg) {
+					args = append(args, l.materializeVar("call.arg", value, arg))
+				}
+				continue
+			}
 			args = append(args, l.materializeVar("call.arg", l.typed(l.expr(arg), l.parameterType(n, index)), arg))
 		}
 	}
@@ -6329,37 +6404,46 @@ func (l *lowerer) call(n *ast.CallExpr) lowerValue {
 			l.errorAt(n, "constant intrinsic cannot be called")
 			return lowerValue{}
 		}
-		if symbol.Package == "math" && symbol.Name == "Round" && len(args) == 1 && len(args[0].slots) == 1 {
-			value := args[0].slots[0]
-			magnitude := l.pure(resource.RuntimeFunctionFloor, n,
-				l.pure(resource.RuntimeFunctionAdd, n,
-					l.pure(resource.RuntimeFunctionAbs, n, value),
-					ir.Const{Value: 0.5},
-				),
-			)
-			return scalarValue(l.pure(resource.RuntimeFunctionMultiply, n,
-				l.pure(resource.RuntimeFunctionSign, n, value),
-				magnitude,
-			), l.typeOf(n))
-		}
-		if symbol.Package == "math/rand" && symbol.Name == "Intn" && len(args) == 1 && len(args[0].slots) == 1 {
-			if value, ok := args[0].slots[0].(ir.Const); ok && value.Value <= 0 {
-				l.errorAt(n.Args[0], "rand.Intn constant bound must be positive")
-				return zeroValue(l.typeOf(n))
-			} else if !ok {
-				l.guardWith(n,
-					l.pure(resource.RuntimeFunctionGreater, n, args[0].slots[0], ir.Const{}),
-					"rand.Intn bound must be positive",
-					true,
-				)
-			}
-		}
-		// math/rand draws are not pure: their catalog effect keeps each call
-		// at its evaluation point.
-		simulation, known := catalog.LookupRuntimeSimulation(symbol.Runtime)
-		return l.runtimeCall(n, symbol.Runtime, known && simulation.Effect == catalog.EffectPure, symbol.Prefix, args, symbol.Suffix...)
+		return l.standardCall(n, symbol, args)
 	}
 	return zeroValue(l.typeOf(n))
+}
+
+// standardCall calls a function of math or math/rand, directly or through a
+// function value.
+func (l *lowerer) standardCall(n *ast.CallExpr, symbol intrinsic.Symbol, args []lowerValue) lowerValue {
+	if symbol.Package == "math" && symbol.Name == "Round" && len(args) == 1 && len(args[0].slots) == 1 {
+		value := args[0].slots[0]
+		magnitude := l.pure(resource.RuntimeFunctionFloor, n,
+			l.pure(resource.RuntimeFunctionAdd, n,
+				l.pure(resource.RuntimeFunctionAbs, n, value),
+				ir.Const{Value: 0.5},
+			),
+		)
+		return scalarValue(l.pure(resource.RuntimeFunctionMultiply, n,
+			l.pure(resource.RuntimeFunctionSign, n, value),
+			magnitude,
+		), l.typeOf(n))
+	}
+	if symbol.Package == "math/rand" && symbol.Name == "Intn" && len(args) == 1 && len(args[0].slots) == 1 {
+		if value, ok := args[0].slots[0].(ir.Const); ok && value.Value <= 0 {
+			if len(n.Args) == 1 && l.pkg.TypesInfo.Types[n.Args[0]].Value != nil {
+				l.errorAt(n.Args[0], "rand.Intn constant bound must be positive")
+				return zeroValue(l.typeOf(n))
+			}
+			return l.panics(n, "rand.Intn bound must be positive", l.typeOf(n))
+		} else if !ok {
+			l.guardWith(n,
+				l.pure(resource.RuntimeFunctionGreater, n, args[0].slots[0], ir.Const{}),
+				"rand.Intn bound must be positive",
+				true,
+			)
+		}
+	}
+	// math/rand draws are not pure: their catalog effect keeps each call
+	// at its evaluation point.
+	simulation, known := catalog.LookupRuntimeSimulation(symbol.Runtime)
+	return l.runtimeCall(n, symbol.Runtime, known && simulation.Effect == catalog.EffectPure, symbol.Prefix, args, symbol.Suffix...)
 }
 
 func (l *lowerer) lowerCatalogRecipe(n *ast.CallExpr, symbol *catalog.Symbol, args []lowerValue) lowerValue {

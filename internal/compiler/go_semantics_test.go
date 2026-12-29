@@ -604,3 +604,35 @@ func TestBlankFieldEquality(t *testing.T) {
 		},
 	})
 }
+
+func TestStandardAndNativeCallValues(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "math_round_rand_values_and_native_const_slice_spread",
+			imports: "\t\"math\"\n\t\"math/rand\"\n\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native\"",
+			top:     "func forward(xs ...float64) float64 {\n\tadd := native.Add\n\treturn add(xs...) + native.Add(xs[1:3]...)\n}",
+			body:    "roundFn := math.Round\nrnd := rand.Intn\na := [4]float64{1, 2, 3, 4}\nv := rnd(3)\nif v >= 0 && v < 3 {\n\tn.Out = roundFn(-2.5)*10 + native.Add(a[1:3]...) + forward(1, 2, 3, 4)\n}",
+			in:      0,
+			want:    -10,
+		},
+		{
+			name:    "nil_array_pointer_slice_spread_terminates_preserving_prior_write",
+			imports: "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native\"",
+			body:    "n.Out = 29\nn.Out = native.Add((*[3]float64)(nil)[1:2]...) + 99",
+			in:      0,
+			want:    29,
+		},
+		{
+			name:    "rand_intn_value_nonpositive_literal_rejected",
+			imports: "\t\"math/rand\"",
+			body:    "f := rand.Intn\nn.Out = float64(f(0))",
+			wantErr: "rand.Intn constant bound must be positive",
+		},
+		{
+			name:    "non_variadic_ellipsis_rejected",
+			top:     "func sum(xs ...float64) float64 { return float64(len(xs)) }",
+			body:    "a := [2]float64{1, 2}\nn.Out = sum(a[:]...)",
+			wantErr: "only a whole variadic parameter can be passed on with ...",
+		},
+	})
+}
