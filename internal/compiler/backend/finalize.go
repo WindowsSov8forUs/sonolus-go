@@ -92,7 +92,7 @@ func (f *finalizer) expression(expression ir.Expr) (snode, error) {
 			}
 			args[i] = lowered
 		}
-		return call(expression.Function, args...), nil
+		return functionNode{function: expression.Function, args: args, shared: expression.Shared}, nil
 	default:
 		return nil, fmt.Errorf("backend: unsupported expression %T", expression)
 	}

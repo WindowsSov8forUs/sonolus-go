@@ -416,8 +416,8 @@ func (l *lowerer) indexArithmeticConstantArray(base lowerValue, array *types.Arr
 		values[position] = constant.Value
 	}
 	step := values[1] - values[0]
-	for position := 2; position < length; position++ {
-		if values[position]-values[position-1] != step || values[0]+float64(position)*step != values[position] {
+	for position, value := range values {
+		if values[0]+float64(position)*step != value {
 			return lowerValue{}, false
 		}
 	}

@@ -736,3 +736,16 @@ func TestRangeOverFuncYieldInterfaceConversion(t *testing.T) {
 		},
 	})
 }
+
+func TestFloatConstantCombinePreservesSemantics(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "shared_intermediate_inexact_table_zero_arg_native_and_overflow_chain",
+			imports: "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native\"",
+			top:     "var tbl = [2]float64{1e16, 1}",
+			body:    "t := n.In + 1e16\ndiff := (t - 1e16) + (t - 1e16)\nidx := int(n.In)\nzero := n.In - 1\nov := (zero * 2e190) * 3e190\nn.Out = diff*100 + tbl[idx]*10 + native.Add() + native.Multiply() + ov",
+			in:      1,
+			want:    10,
+		},
+	})
+}
