@@ -6901,7 +6901,7 @@ func (l *lowerer) adaptReceiver(n ast.Node, fn *types.Func, receiver lowerValue)
 func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValue {
 	if builtin.Name() == "new" {
 		if len(n.Args) != 1 {
-			l.errorAt(n, "Go builtin new requires one type argument")
+			l.errorAt(n, "Go builtin new requires one argument")
 			return zeroValue(l.typeOf(n))
 		}
 		pointer, ok := types.Unalias(l.typeOf(n)).(*types.Pointer)
@@ -6910,8 +6910,16 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 			return zeroValue(l.typeOf(n))
 		}
 		element := pointer.Elem()
+		var initial *lowerValue
+		if !l.pkg.TypesInfo.Types[n.Args[0]].IsType() {
+			value := l.expr(n.Args[0])
+			initial = &value
+		}
 		if l.containsAggregateDescriptor(element) {
 			value := l.newAggregateVarCell("new.aggregate", element, n)
+			if initial != nil {
+				l.storeAggregate(value, *initial, n)
+			}
 			value.type_ = l.typeOf(n)
 			return value
 		}
@@ -6923,6 +6931,9 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 		if len(value.places) == 0 {
 			l.errorAt(n, "Go builtin new requires a non-empty runtime layout")
 			return zeroValue(l.typeOf(n))
+		}
+		if initial != nil {
+			l.store(value, *initial, n)
 		}
 		value.type_ = l.typeOf(n)
 		return l.freezePointerValue(value, n)

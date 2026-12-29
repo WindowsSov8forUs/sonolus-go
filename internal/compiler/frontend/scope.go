@@ -1849,11 +1849,11 @@ func (l *lowerer) hasInvalidPkgPtrAlloc(owner *packages.Package, variable *types
 					return false
 				}
 				arg := x.Args[0]
-				if !info.Types[arg].IsType() || !isUserNamedObjectType(info.TypeOf(arg)) {
+				if !isUserNamedObjectType(info.TypeOf(arg)) {
 					invalid = true
 					return false
 				}
-				return false
+				return !info.Types[arg].IsType()
 			}
 		case *ast.UnaryExpr:
 			if x.Op == token.AND {

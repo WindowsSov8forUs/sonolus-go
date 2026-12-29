@@ -650,3 +650,21 @@ func TestSortFuncNamedAndMethodComparators(t *testing.T) {
 		},
 	})
 }
+
+func TestNewExpressionInitialValue(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "local_and_package_new_expr",
+			top:  "type Box struct{ X, Y float64 }\nvar pkgBox = new(Box{X: 10, Y: 20})",
+			body: "steps := 0.0\nnext := func(d float64) float64 { steps++; return n.In + d }\np := new(Box{X: next(1), Y: next(2)})\nn.Out = pkgBox.X + pkgBox.Y + p.X + p.Y + steps*100",
+			in:   3,
+			want: 239,
+		},
+		{
+			name:    "package_new_unnamed_expr_still_rejected",
+			top:     "var badPkg = new([2]float64{1, 2})",
+			body:    "n.Out = badPkg[0]",
+			wantErr: "must point to a named type of your own",
+		},
+	})
+}
