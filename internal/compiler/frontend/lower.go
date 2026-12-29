@@ -977,6 +977,9 @@ func (l *lowerer) storeInterfaceValue(destination, source lowerValue, node ast.N
 			destination.poisoned = true
 			return
 		}
+		if _, view := l.entityBinding(value.type_); view && value.nilPointer {
+			value = l.zeroOf(value.type_, node)
+		}
 		if value.type_ == nil || isInterfaceType(value.type_) || isContainerValue(value) || value.entity == nil && l.containsEntityView(value.type_) {
 			if msg, bad := unsupportedCallbackTypeReason(l.pkg.Types, value.type_); bad {
 				l.errorAt(node, "%s", msg)

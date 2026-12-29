@@ -708,3 +708,19 @@ func TestNilArrayPointerRangeElementRead(t *testing.T) {
 		},
 	})
 }
+
+func TestTypedNilEntityPointerToInterface(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "assign_typed_nil_entity_pointer_to_interface",
+			body: "var i any = (*Note)(nil)\nv, ok := i.(*Note)\nif i != nil && ok && v == nil {\n\tn.Out = n.In + 40\n}",
+			in:   5,
+			want: 45,
+		},
+		{
+			name:    "explicit_interface_conversion_of_entity_view_still_rejected",
+			body:    "_ = any((*Note)(nil)) == nil",
+			wantErr: "an entity view cannot be converted explicitly",
+		},
+	})
+}
