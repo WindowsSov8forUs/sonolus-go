@@ -52,6 +52,7 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 	}
 	var allResources []resourceDeclarationSpec
 	for _, p := range userPackages {
+		errs = append(errs, packageInitializers(p)...)
 		specs, resourceErrs := resourceDeclarations(p)
 		errs = append(errs, resourceErrs...)
 		allResources = append(allResources, specs...)

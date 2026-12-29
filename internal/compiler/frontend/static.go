@@ -2,8 +2,12 @@ package frontend
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
+
+	"golang.org/x/tools/go/packages"
 
 	"github.com/WindowsSov8forUs/sonolus-go/v2/internal/compiler/source"
 )
@@ -105,4 +109,52 @@ func pureStaticError(value source.StaticValue, context string) error {
 		name = call.Object.FullName()
 	}
 	return fmt.Errorf("%s: %s must be a pure static value; call to %s is not allowed", call.Pos, context, name)
+}
+
+// The runtime enters callbacks directly. It never executes Go startup code.
+func packageInitializers(pkg *packages.Package) []error {
+	var errs []error
+	for _, file := range pkg.Syntax {
+		for _, d := range file.Decls {
+			switch decl := d.(type) {
+			case *ast.FuncDecl:
+				if decl.Recv == nil && (decl.Name.Name == "init" || decl.Name.Name == "main") && decl.Body != nil && len(decl.Body.List) > 0 {
+					errs = append(errs, declarationError(pkg, decl.Name.Pos(), "%s must have an empty body; move initialization to Preprocess", decl.Name.Name))
+				}
+			case *ast.GenDecl:
+				if decl.Tok != token.VAR {
+					continue
+				}
+				for _, item := range decl.Specs {
+					v := item.(*ast.ValueSpec)
+					for i, name := range v.Names {
+						if name.Name != "_" || len(v.Values) == 0 {
+							continue
+						}
+						if len(v.Values) == 1 && i > 0 && v.Names[0].Name == "_" {
+							continue
+						}
+						rhs := v.Values[min(i, len(v.Values)-1)]
+						ast.Inspect(rhs, func(node ast.Node) bool {
+							switch x := node.(type) {
+							case *ast.FuncLit:
+								return false
+							case *ast.CallExpr:
+								if pkg.TypesInfo.Types[x.Fun].IsType() {
+									return true
+								}
+								if _, ok := calledObject(pkg, x.Fun).(*types.Builtin); ok {
+									return true
+								}
+								errs = append(errs, declarationError(pkg, x.Pos(), "a blank package initializer cannot call a function; call it in Preprocess"))
+								return false
+							}
+							return true
+						})
+					}
+				}
+			}
+		}
+	}
+	return errs
 }
