@@ -42,7 +42,7 @@ sonolus-go build -stats -O 2 -m all ./engine
 - 不要为了抽象而复制大型 aggregate。
 - 对高频 callback，减少重复 semantic memory 读写和资源操作。
 - 使用静态可确定的定长数组和 catalog 容器，避免无法编译的动态结构。
-- `VarArray.SortFunc` 使用稳定插入排序；近似有序的小型固定容量集合成本较低，但 comparator 仍会严格按实际比较次数执行，不应包含可省略的副作用。
+- `VarArray.SortFunc` 在容量不超过 16 时使用稳定插入排序，更大时使用原地稳定归并。比较函数的调用次数可能随输入变化，不要依赖其中的副作用。
 - `VarArray.Extend` 会先将 sequence 物化到临时 backing，容量检查成功后才写 receiver；这保证失败原子性，但峰值 Temporary Memory 会包含缓冲区。
 - linked entity sort 使用稳定 bottom-up merge sort，仅改写 next/previous 链接；输入必须无环，比较器与 accessor 的调用次数随链长增长。
 

@@ -51,12 +51,13 @@ project/
       └─ second/
 ```
 
-也可以手动建立相同结构，但必须先准备完整的 module metadata：
+若要手动创建模块，先准备 `go.mod` 和 `go.sum`。本机 Go 版本高于工作区版本时，用 `go work use` 同步 `go.work` 的版本。
 
 ```bash
 mkdir sirius
 go -C sirius mod init example.com/sirius
 sonolus-go work init ./sirius
+go work use ./sirius
 go -C sirius get github.com/WindowsSov8forUs/sonolus-go/v2
 sonolus-go init ./sirius/engines/first
 go -C sirius mod tidy
@@ -99,7 +100,7 @@ gopls 一次只能按一种模式的 build tag 分析引擎 package。使用 VS 
 
 ## 共享声明
 
-创建 `main.go`：
+以下示例放在同一个引擎包中。若已使用 `init` 生成示例文件，请替换相应内容，避免重复声明。先创建 `main.go`。
 
 ```go
 package main
@@ -163,17 +164,26 @@ func (*TapNote) ShouldSpawn() bool { return true }
 
 ## 其他模式
 
-每种模式使用对应 marker：
+将下面三个 `Note` 分别放进对应的模式文件，导入相应的模式包。三个模式都要能读取后面开发关卡中的 `#BEAT`。
 
 ```go
 // Play
-type Note struct { play.Archetype `archetype:"name=Note"` }
+type Note struct {
+    play.Archetype `archetype:"name=Note"`
+    Beat float64 `archetype:"imported,name=#BEAT"`
+}
 
 // Watch
-type Note struct { watch.Archetype `archetype:"name=Note"` }
+type Note struct {
+    watch.Archetype `archetype:"name=Note"`
+    Beat float64 `archetype:"imported,name=#BEAT"`
+}
 
 // Preview
-type Note struct { preview.Archetype `archetype:"name=Note"` }
+type Note struct {
+    preview.Archetype `archetype:"name=Note"`
+    Beat float64 `archetype:"imported,name=#BEAT"`
+}
 ```
 
 Tutorial 没有 archetype，使用全局 callback marker：
@@ -193,7 +203,7 @@ func Navigate()   {}
 func Update()     {}
 ```
 
-跨 Archetype 共享状态可使用结构化 level global：
+要在多个实体间共享状态，可在 `play.go` 中使用关卡内存。下面的 `Note` 是同一文件中的 Play 类型。
 
 ```go
 type RuntimeState struct {
@@ -218,7 +228,7 @@ Watch 的可选全局 callback 使用 `watch.GlobalCallbacks`，并可定义 `fu
 sonolus-go build -m all .
 ```
 
-输出目录默认为 `dist/example`，包含：
+输出目录默认为 `dist/<引擎名>`，包含以下文件。
 
 ```text
 EngineConfiguration
@@ -232,7 +242,7 @@ EngineTutorialData
 
 ## 开发服务器
 
-可选地在共享文件中声明一个开发关卡：
+可选地在共享文件中声明一个开发关卡。把 `embed` 和 `sonolus` 放在导入区，单关卡和多关卡示例任选其一。
 
 ```go
 import _ "embed"
