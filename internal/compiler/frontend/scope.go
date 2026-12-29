@@ -1819,127 +1819,71 @@ func isBuiltinNewCall(info *types.Info, call *ast.CallExpr) bool {
 	return ok && b.Name() == "new"
 }
 
-func (l *lowerer) hasInvalidPkgPtrAlloc(owner *packages.Package, variable *types.Var, visited map[*types.Var]bool) bool {
-	if owner == nil || variable == nil || visited[variable] {
-		return false
-	}
-	visited[variable] = true
-	initExpr, ok := variableInitializer(owner, variable)
-	if !ok || initExpr == nil {
-		return false
-	}
-	info := owner.TypesInfo
-	invalid := false
-	ast.Inspect(initExpr, func(n ast.Node) bool {
-		if invalid || n == nil {
-			return false
+// packageInitErrors follows package variables once. A non-constant initializer
+// takes precedence over an invalid allocation anywhere in the pointer chain.
+func (l *lowerer) packageInitErrors(owner *packages.Package, variable *types.Var, checkPointers bool) (nonConstant, invalidPointer bool) {
+	seen := make(map[*types.Var]bool)
+	var visit func(*packages.Package, *types.Var)
+	visit = func(pkg *packages.Package, v *types.Var) {
+		if pkg == nil || seen[v] || nonConstant {
+			return
 		}
-		if e, ok := n.(ast.Expr); ok {
-			if tv, has := info.Types[e]; has && tv.Value != nil {
+		seen[v] = true
+		init, ok := variableInitializer(pkg, v)
+		if checkPointers && isNonViewPointer(v.Type()) {
+			ptr := v.Type().Underlying().(*types.Pointer)
+			if !ok || !isUserNamedObjectType(ptr.Elem()) {
+				invalidPointer = true
+			}
+		}
+		if !ok || init == nil {
+			return
+		}
+		info := pkg.TypesInfo
+		ast.Inspect(init, func(n ast.Node) bool {
+			if n == nil || nonConstant {
 				return false
 			}
-		}
-		switch x := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CallExpr:
-			if isBuiltinNewCall(info, x) {
-				if len(x.Args) != 1 {
-					invalid = true
-					return false
-				}
-				arg := x.Args[0]
-				if !isUserNamedObjectType(info.TypeOf(arg)) {
-					invalid = true
-					return false
-				}
-				return !info.Types[arg].IsType()
+			if e, ok := n.(ast.Expr); ok && info.Types[e].Value != nil {
+				return false
 			}
-		case *ast.UnaryExpr:
-			if x.Op == token.AND {
-				comp, ok := x.X.(*ast.CompositeLit)
-				if !ok || !isUserNamedObjectType(info.TypeOf(comp)) {
-					invalid = true
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.CallExpr:
+				fun := info.Types[x.Fun]
+				if !fun.IsType() && !fun.IsBuiltin() {
+					nonConstant = true
 					return false
 				}
-			}
-		case *ast.Ident:
-			if refVar, ok := info.Uses[x].(*types.Var); ok && refVar.Pkg() != nil && !refVar.IsField() && !isSonolusPkg(refVar.Pkg()) {
-				refOwner := l.packages[refVar.Pkg()]
-				if refOwner == nil {
-					return true
+				if checkPointers && isBuiltinNewCall(info, x) && (len(x.Args) != 1 || !isUserNamedObjectType(info.TypeOf(x.Args[0]))) {
+					invalidPointer = true
 				}
-				if isNonViewPointer(refVar.Type()) {
-					_, refHasInit := variableInitializer(refOwner, refVar)
-					if !isUserNamedObjectType(refVar.Type().Underlying().(*types.Pointer).Elem()) || !refHasInit {
-						invalid = true
+			case *ast.UnaryExpr:
+				if checkPointers && x.Op == token.AND {
+					comp, ok := x.X.(*ast.CompositeLit)
+					if !ok || !isUserNamedObjectType(info.TypeOf(comp)) {
+						invalidPointer = true
+					}
+				}
+			case *ast.BinaryExpr:
+				if x.Op == token.EQL || x.Op == token.NEQ {
+					left, right := info.Types[x.X], info.Types[x.Y]
+					if isInterfaceType(left.Type) != isInterfaceType(right.Type) && !left.IsNil() && !right.IsNil() {
+						nonConstant = true
 						return false
 					}
 				}
-				if l.hasInvalidPkgPtrAlloc(refOwner, refVar, visited) {
-					invalid = true
-					return false
+			case *ast.Ident:
+				if ref, ok := info.Uses[x].(*types.Var); ok && ref.Pkg() != nil && !ref.IsField() && !isSonolusPkg(ref.Pkg()) {
+					visit(l.packages[ref.Pkg()], ref)
 				}
 			}
-		}
-		return true
-	})
-	return invalid
-}
-
-func (l *lowerer) hasNonConstPkgInitAST(owner *packages.Package, variable *types.Var, visited map[*types.Var]bool) bool {
-	if owner == nil || variable == nil || visited[variable] {
-		return false
+			return true
+		})
 	}
-	visited[variable] = true
-	initExpr, ok := variableInitializer(owner, variable)
-	if !ok || initExpr == nil {
-		return false
-	}
-	info := owner.TypesInfo
-	bad := false
-	ast.Inspect(initExpr, func(n ast.Node) bool {
-		if bad || n == nil {
-			return false
-		}
-		if e, ok := n.(ast.Expr); ok {
-			if tv, has := info.Types[e]; has && tv.Value != nil {
-				return false
-			}
-		}
-		switch x := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CallExpr:
-			fun := x.Fun
-			if tv, has := info.Types[fun]; has && (tv.IsType() || tv.IsBuiltin()) {
-				return true
-			}
-			bad = true
-			return false
-		case *ast.BinaryExpr:
-			if x.Op == token.EQL || x.Op == token.NEQ {
-				xt := info.TypeOf(x.X)
-				yt := info.TypeOf(x.Y)
-				xNil := info.Types[x.X].IsNil()
-				yNil := info.Types[x.Y].IsNil()
-				if (isInterfaceType(xt) && !isInterfaceType(yt) && !yNil) || (isInterfaceType(yt) && !isInterfaceType(xt) && !xNil) {
-					bad = true
-					return false
-				}
-			}
-		case *ast.Ident:
-			if refVar, ok := info.Uses[x].(*types.Var); ok && refVar.Pkg() != nil && !refVar.IsField() && !isSonolusPkg(refVar.Pkg()) {
-				refOwner := l.packages[refVar.Pkg()]
-				if l.hasNonConstPkgInitAST(refOwner, refVar, visited) {
-					bad = true
-					return false
-				}
-			}
-		}
-		return true
-	})
-	return bad
+	visit(owner, variable)
+	return nonConstant, invalidPointer
 }
 
 func (l *lowerer) checkPackageVarScope(object types.Object, node ast.Node) (lowerValue, bool) {
@@ -1975,14 +1919,13 @@ func (l *lowerer) checkPackageVarScope(object types.Object, node ast.Node) (lowe
 		l.errorAt(node, "type %s of package variable %s cannot contain a pointer to itself", scopeTypeString(l.pkg.Types, target), variable.Name())
 		return l.placeholderValue(target, node), true
 	}
-	if l.hasNonConstPkgInitAST(owner, variable, map[*types.Var]bool{}) {
+	nonConstant, invalidPointer := l.packageInitErrors(owner, variable, isNonViewPointer(target))
+	if nonConstant {
 		l.errorAt(node, "%s", scopePackageConstInitError(variable.Name()))
 		return l.placeholderValue(target, node), true
 	}
 	if isNonViewPointer(target) {
-		ptr := target.Underlying().(*types.Pointer)
-		_, hasInit := variableInitializer(owner, variable)
-		if !isUserNamedObjectType(ptr.Elem()) || !hasInit || l.hasInvalidPkgPtrAlloc(owner, variable, map[*types.Var]bool{}) {
+		if invalidPointer {
 			l.errorAt(node, "%s", scopePackagePointerTargetError(variable.Name()))
 			return l.placeholderValue(target, node), true
 		}
