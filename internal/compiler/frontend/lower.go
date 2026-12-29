@@ -1574,6 +1574,7 @@ type lowerer struct {
 	keptLocals                map[int]bool
 	indexCells                map[int]bool
 	gotoLoops                 map[*ast.LabeledStmt]token.Pos
+	gotoUsed                  map[*ir.Block]bool
 	yields                    []*rangeYield
 	callStarts                []lowerPosition
 	typeSubstitutions         []map[*types.TypeParam]types.Type
@@ -1622,6 +1623,27 @@ func (l *lowerer) prepareGotoTargets(frame *lowerFrame, body *ast.BlockStmt) {
 		}
 		return true
 	})
+}
+
+// unreachable reports whether control reaches the first of stmts neither from
+// the statement before it nor through a label. A goto to that label may follow
+// it, when a later label is reached.
+func (l *lowerer) unreachable(stmts []ast.Stmt) bool {
+	if l.current() == nil || l.current().Terminator == nil {
+		return l.current() == nil
+	}
+	reached := token.Pos(math.MaxInt)
+	for before := token.NoPos; before != reached; {
+		before = reached
+		for _, stmt := range stmts {
+			for labeled, ok := stmt.(*ast.LabeledStmt); ok; labeled, ok = labeled.Stmt.(*ast.LabeledStmt) {
+				if labeled.Pos() < reached && (l.gotoUsed[l.gotoTarget(labeled.Label, true)] || l.gotoLoops[labeled] >= reached) {
+					reached = stmt.Pos()
+				}
+			}
+		}
+	}
+	return reached != stmts[0].Pos()
 }
 
 func (l *lowerer) gotoTarget(identifier *ast.Ident, definition bool) *ir.Block {
@@ -10803,12 +10825,6 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 	if l.current() == nil {
 		return
 	}
-	if l.current().Terminator != nil {
-		labeled, ok := stmt.(*ast.LabeledStmt)
-		if !ok || l.gotoTarget(labeled.Label, true) == nil {
-			return
-		}
-	}
 	switch n := stmt.(type) {
 	case *ast.BlockStmt:
 		l.stmts(n.List)
@@ -10898,6 +10914,10 @@ func (l *lowerer) stmt(stmt ast.Stmt) {
 				if target == nil {
 					l.errorAt(n, "goto label %s is not declared in this function", n.Label.Name)
 				} else {
+					if l.gotoUsed == nil {
+						l.gotoUsed = map[*ir.Block]bool{}
+					}
+					l.gotoUsed[target] = true
 					l.leave(loopExit{target: target}, n)
 				}
 				break

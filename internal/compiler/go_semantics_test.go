@@ -543,3 +543,17 @@ func TestInvalidEntityRef(t *testing.T) {
 		},
 	})
 }
+
+func TestUnreachableStatements(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "skip_unreachable_label_and_keep_backward_goto_label",
+			imports: sonolusImp,
+			top:     "func skipDeadLabel(x float64) float64 {\n\tgoto end\ndead:\n\tsonolus.Unreachable(\"dead\")\n\tgoto dead\nend:\n\treturn x + 3\n}\nfunc backGoto(x float64) float64 {\n\tk := 0.0\n\tgoto check\nbody:\n\tx += 2\n\tk++\ncheck:\n\tif k < 2 {\n\t\tgoto body\n\t}\n\treturn x\n}",
+			body:    "n.Out = skipDeadLabel(n.In) + backGoto(n.In)",
+			in:      5,
+			want:    17,
+		},
+	})
+}

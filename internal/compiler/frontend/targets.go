@@ -1033,6 +1033,9 @@ func (l *lowerer) prepareGotoLoops(frame *lowerFrame, body *ast.BlockStmt) {
 
 func (l *lowerer) stmts(stmts []ast.Stmt) {
 	for index := 0; index < len(stmts); index++ {
+		if l.unreachable(stmts[index:]) {
+			continue
+		}
 		end := index
 		for next := index; next <= end; next++ {
 			labeled, ok := stmts[next].(*ast.LabeledStmt)
@@ -1049,8 +1052,10 @@ func (l *lowerer) stmts(stmts []ast.Stmt) {
 		}
 		loop := stmts[index : end+1]
 		l.settle(stmts[index], func() {
-			for _, stmt := range loop {
-				l.stmt(stmt)
+			for index, stmt := range loop {
+				if !l.unreachable(loop[index:]) {
+					l.stmt(stmt)
+				}
 			}
 		})
 		index = end
