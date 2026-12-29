@@ -623,6 +623,14 @@ func TestStandardAndNativeCallValues(t *testing.T) {
 			want:    29,
 		},
 		{
+			name:    "slice_spread_capacity_out_of_range_terminates",
+			imports: "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus/native\"",
+			top:     "func first(xs ...float64) float64 { return native.Add(xs[0:1:3]...) }",
+			body:    "n.Out = 21\nn.Out = first(n.In, 2) + 99",
+			in:      3,
+			want:    21,
+		},
+		{
 			name:    "rand_intn_value_nonpositive_literal_rejected",
 			imports: "\t\"math/rand\"",
 			body:    "f := rand.Intn\nn.Out = float64(f(0))",

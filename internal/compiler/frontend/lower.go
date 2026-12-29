@@ -6023,7 +6023,7 @@ func (l *lowerer) variadicElements(argument ast.Expr) []lowerValue {
 		}
 		return value.variadic.elements
 	}
-	bounds := [2]int64{}
+	bounds := [3]int64{} // the constants of xs[low:high:max]
 	base, ok := l.variadicParameter(slice.X)
 	if array := arrayWithin(l.typeOf(slice.X)); array != nil {
 		operand := slice.X
@@ -6039,7 +6039,8 @@ func (l *lowerer) variadicElements(argument ast.Expr) []lowerValue {
 		l.errorAt(argument, "%s", ellipsisError)
 		return nil
 	}
-	for index, bound := range []ast.Expr{slice.Low, slice.High} {
+	bounds[2] = bounds[1]
+	for index, bound := range []ast.Expr{slice.Low, slice.High, slice.Max} {
 		if bound == nil {
 			continue
 		}
@@ -6051,7 +6052,7 @@ func (l *lowerer) variadicElements(argument ast.Expr) []lowerValue {
 		bounds[index], _ = constant.Int64Val(constant.ToInt(value))
 	}
 	if base.variadic != nil {
-		if bounds[0] > bounds[1] || bounds[1] > int64(len(base.variadic.elements)) {
+		if bounds[0] > bounds[1] || bounds[1] > bounds[2] || bounds[2] > int64(len(base.variadic.elements)) {
 			l.panics(slice, "slice bounds out of range", l.typeOf(slice))
 			return nil
 		}
