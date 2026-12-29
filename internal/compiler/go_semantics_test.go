@@ -590,3 +590,17 @@ func TestCompileTimeKnownPanicsTerminate(t *testing.T) {
 		},
 	})
 }
+
+func TestBlankFieldEquality(t *testing.T) {
+	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name:    "struct_interface_container_and_pkg_static_ignore_blank",
+			imports: sonolusImp,
+			top:     "type Pair struct {\n\tA float64\n\t_ float64\n\tB float64\n}\nvar pkgSame = Pair{1, 2, 3} == Pair{1, 9, 3}",
+			body:    "x := Pair{n.In, 10, 7}\ny := Pair{n.In, 99, 7}\nv := sonolus.NewVarArray[Pair](2)\nv.Append(x)\ns := sonolus.NewArraySet[Pair](2)\ns.Add(x)\nif x == y && any(x) == any(y) && v.Index(y) == 0 && s.Contains(y) && pkgSame {\n\tn.Out = 42\n}",
+			in:      5,
+			want:    42,
+		},
+	})
+}

@@ -5023,13 +5023,16 @@ func (l *lowerer) valueEqual(equal ir.Expr, left, right lowerValue, node ast.Nod
 		return and(l.targetEqual(left, right, node)), true
 	case l.containsAggregateDescriptor(t):
 		count := 0
-		switch underlying := t.Underlying().(type) {
-		case *types.Struct:
-			count = underlying.NumFields()
-		case *types.Array:
-			count = int(underlying.Len())
+		record, _ := t.Underlying().(*types.Struct)
+		if record != nil {
+			count = record.NumFields()
+		} else if array, ok := t.Underlying().(*types.Array); ok {
+			count = int(array.Len())
 		}
 		for index := range count {
+			if record != nil && record.Field(index).Name() == "_" {
+				continue
+			}
 			leftChild, leftOK := l.aggregateChild(left, index)
 			rightChild, rightOK := l.aggregateChild(right, index)
 			if !leftOK || !rightOK {
@@ -5045,10 +5048,45 @@ func (l *lowerer) valueEqual(equal ir.Expr, left, right lowerValue, node ast.Nod
 	if len(left.slots) != len(right.slots) {
 		return nil, false
 	}
-	for index := range left.slots {
-		equal = and(l.pure(resource.RuntimeFunctionEqual, node, left.slots[index], right.slots[index]))
+	return l.slotsEqual(equal, left.slots, right.slots, t, node), true
+}
+
+// slotsEqual compares two values of type t that hold no descriptors and adds the
+// result to equal, which can be nil. Go ignores blank fields.
+func (l *lowerer) slotsEqual(equal ir.Expr, left, right []ir.Expr, t types.Type, node ast.Node) ir.Expr {
+	blank := l.blankSlots(nil, t)
+	for index := range left {
+		if index < len(blank) && blank[index] {
+			continue
+		}
+		condition := l.pure(resource.RuntimeFunctionEqual, node, left[index], right[index])
+		if equal != nil {
+			condition = l.pure(resource.RuntimeFunctionAnd, node, equal, condition)
+		}
+		equal = condition
 	}
-	return equal, true
+	return equal
+}
+
+// blankSlots appends for every slot of t whether it belongs to a blank field.
+func (l *lowerer) blankSlots(blank []bool, t types.Type) []bool {
+	switch underlying := types.Unalias(l.resolveType(t)).Underlying().(type) {
+	case *types.Struct:
+		for index := range underlying.NumFields() {
+			field, start := underlying.Field(index), len(blank)
+			blank = l.blankSlots(blank, field.Type())
+			for slot := start; slot < len(blank) && field.Name() == "_"; slot++ {
+				blank[slot] = true
+			}
+		}
+	case *types.Array:
+		for range underlying.Len() {
+			blank = l.blankSlots(blank, underlying.Elem())
+		}
+	default:
+		blank = append(blank, make([]bool, l.runtimeTypeOf(t).Slots)...)
+	}
+	return blank
 }
 
 // interfaceEqual compares two interfaces: both nil, or one type and equal values.
@@ -7720,10 +7758,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 			_ = l.builder.Branch(l.pure(resource.RuntimeFunctionLess, n, index.slots[0], size), body, exit)
 			l.setCurrent(body)
 			candidate := indexValue(index.slots[0], 0, c.stride, c.element)
-			var equal ir.Expr = ir.Const{Value: 1}
-			for slot := range candidate.slots {
-				equal = l.pure(resource.RuntimeFunctionAnd, n, equal, l.pure(resource.RuntimeFunctionEqual, n, candidate.slots[slot], args[1].slots[slot]))
-			}
+			equal := l.slotsEqual(ir.Const{Value: 1}, candidate.slots, args[1].slots, c.element, n)
 			_ = l.builder.Branch(equal, match, next)
 			l.setCurrent(match)
 			l.store(result, index, n)
@@ -7744,10 +7779,7 @@ func (l *lowerer) containerCall(n *ast.CallExpr, operation string, args []lowerV
 			_ = l.builder.Branch(l.pure(resource.RuntimeFunctionLess, n, index.slots[0], size), body, exit)
 			l.setCurrent(body)
 			candidate := indexValue(index.slots[0], 0, c.stride, c.element)
-			var equal ir.Expr = ir.Const{Value: 1}
-			for i := range candidate.slots {
-				equal = l.pure(resource.RuntimeFunctionAnd, n, equal, l.pure(resource.RuntimeFunctionEqual, n, candidate.slots[i], args[1].slots[i]))
-			}
+			equal := l.slotsEqual(ir.Const{Value: 1}, candidate.slots, args[1].slots, c.element, n)
 			_ = l.builder.Branch(equal, match, next)
 			l.setCurrent(match)
 			l.store(count, scalar(l.pure(resource.RuntimeFunctionAdd, n, count.slots[0], ir.Const{Value: 1}), types.Typ[types.Int]), n)
@@ -8426,10 +8458,7 @@ func (l *lowerer) containerFind(n ast.Node, receiver, needle lowerValue, offset,
 	_ = l.builder.Branch(l.pure(resource.RuntimeFunctionLess, n, index.slots[0], receiver.slots[0]), body, exit)
 	l.setCurrent(body)
 	candidate := l.containerElement(n, c, index.slots[0], offset, count, needle.type_)
-	var equal ir.Expr = ir.Const{Value: 1}
-	for i := 0; i < count; i++ {
-		equal = l.pure(resource.RuntimeFunctionAnd, n, equal, l.pure(resource.RuntimeFunctionEqual, n, candidate.slots[i], needle.slots[i]))
-	}
+	equal := l.slotsEqual(ir.Const{Value: 1}, candidate.slots[:count], needle.slots[:count], needle.type_, n)
 	_ = l.builder.Branch(equal, match, next)
 	l.setCurrent(match)
 	l.store(found, lowerValue{type_: types.Typ[types.Bool], slots: []ir.Expr{ir.Const{Value: 1}}}, n)
