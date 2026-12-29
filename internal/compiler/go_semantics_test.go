@@ -359,6 +359,12 @@ func TestGenericSubstitutions(t *testing.T) {
 	const sonolusImp = "\t\"github.com/WindowsSov8forUs/sonolus-go/v2/sonolus\""
 	runSemanticsTable(t, []semanticsCase{
 		{
+			name: "variadic_pointer_to_empty_struct",
+			top:  "type Empty struct{}\nfunc (Empty) Get() float64 { return 4 }\nfunc get[T interface{ Get() float64 }](i int, xs ...T) float64 { return xs[i].Get() }",
+			body: "a,b:=Empty{},Empty{}; n.Out=get(int(n.In),&a,&b)",
+			in:   1, want: 4,
+		},
+		{
 			name: "generic_tuple_return_spread",
 			top:  "type Pair struct{ X, Y float64 }\nfunc swap[A, B any](a A, b B) (B, A) { return b, a }\nfunc combine(p Pair, k float64) float64 { return p.X*10 + p.Y + k }",
 			body: "n.Out = combine(swap(4.0, Pair{X: n.In, Y: 3}))",

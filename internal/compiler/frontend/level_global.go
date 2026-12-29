@@ -477,6 +477,10 @@ func parseLevelGlobal(pkg *packages.Package, named *types.Named, singleton *type
 		if _, exists := archetypeTag(st.Tag(index)); exists {
 			errs = append(errs, fmt.Errorf("%s.%s: archetype tags are not valid on level global fields", named.Obj().Name(), field.Name()))
 		}
+		if handleStorage(field.Type(), true) {
+			errs = append(errs, declarationError(pkg, field.Pos(), unsupportedHandle))
+			continue
+		}
 		fieldValue, found := staticField(value, field)
 		if !found {
 			errs = append(errs, fmt.Errorf("%s.%s: singleton field value is not static", named.Obj().Name(), field.Name()))

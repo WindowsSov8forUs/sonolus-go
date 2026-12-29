@@ -792,6 +792,10 @@ func (sc *scopeChecker) checkInterfaceStore(node ast.Node, ifaceType, valueType 
 	if !ok || iface.NumMethods() == 0 {
 		return
 	}
+	if handleStorage(valueType, false) {
+		sc.l.errorAt(node, unsupportedHandle)
+		return
+	}
 	for i := 0; i < iface.NumMethods(); i++ {
 		m := iface.Method(i)
 		obj, _, _ := types.LookupFieldOrMethod(valueType, false, m.Pkg(), m.Name())
@@ -1307,7 +1311,7 @@ func (sc *scopeChecker) run(nameNode ast.Node, ftype *ast.FuncType, body *ast.Bl
 			xt := sc.typeOf(x.X)
 			if s, ok := types.Unalias(xt).Underlying().(*types.Slice); ok && !isContainerType(xt) && sc.info.Types[x.Index].Value == nil {
 				elemT := sc.l.resolveType(s.Elem())
-				if isScopeZeroSizeType(elemT) {
+				if sc.l.isZeroSizeType(elemT) {
 					sc.l.errorAt(x, "type %s takes no space and cannot be a variadic element", sc.typeStr(elemT))
 				} else if _, isFuncArr := callableArrayType(elemT); containsUserFieldMatch(elemT, isContainerType, map[types.Type]bool{}) || isFuncArr || containsScopeEntityView(elemT) {
 					sc.l.errorAt(x, "variadic elements of type %s cannot be indexed with a variable", sc.typeStr(elemT))
@@ -1772,26 +1776,6 @@ func typeHasPointerCycleWithin(t types.Type, enclosing []types.Type) bool {
 		}
 	}
 	return false
-}
-
-func hasAnyResourceHandle(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	if containsResourceHandle(t) != "" {
-		return true
-	}
-	return containsType(t, func(x types.Type) bool {
-		if typeID(x) == rootID("Bucket") {
-			return true
-		}
-		named, ok := namedType(x)
-		return ok && (typeID(named) == rootID("Stream") || typeID(named) == rootID("StreamData"))
-	})
-}
-
-func scopeResourceHandleStorageError() string {
-	return "unsupported resource handle storage; use a declared field, return a handle from a helper, or index an array declared in the resource"
 }
 
 func scopePackageConstInitError(name string) string {

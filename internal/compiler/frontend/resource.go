@@ -27,6 +27,103 @@ type resourceDeclarationSpec struct {
 	pos         string
 }
 
+const handleHelp = "; use a declared field, return a handle from a helper, or index an array declared in the resource"
+const unsupportedHandle = "unsupported resource handle storage" + handleHelp
+const emptyHandle = "unassigned resource handle; select a field of a declared resource before use"
+
+func resourceStruct(t types.Type) bool {
+	if n, ok := namedType(t); ok {
+		for _, m := range structMarkers(n) {
+			if _, resource := resourceMarkerKinds[m.id]; resource || m.id == rootID("StreamResource") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A handle in a declaration has a different layout from the empty Go
+// struct. Streams are storable when the number of slots matches their IDs.
+func handleStorage(t types.Type, persistent bool) bool {
+	if t == nil {
+		return false
+	}
+	if namedResourceHandle(t) != "" || typeID(t) == rootID("Bucket") {
+		return true
+	}
+	if n, _, ok := streamLeafType(t); ok {
+		if !persistent {
+			return true
+		}
+		size, err := layoutSize(n.TypeArgs().At(0))
+		return err != nil || size == 0 || typeID(n) == rootID("StreamData") && size != 1
+	}
+	switch u := types.Unalias(t).Underlying().(type) {
+	case *types.Tuple:
+		for v := range u.Variables() {
+			if handleStorage(v.Type(), persistent) {
+				return true
+			}
+		}
+	case *types.Array:
+		return handleStorage(u.Elem(), persistent)
+	case *types.Struct:
+		for f := range u.Fields() {
+			if handleStorage(f.Type(), persistent) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A stream field may be initialized in a different callback, or by a literal
+// of the struct that declares it. Taking its address also counts since the
+// pointer can be passed to a writer.
+func assignedStreamFields(pkgs []*packages.Package) map[*types.Var]bool {
+	fields := make(map[*types.Var]bool)
+	for _, pkg := range pkgs {
+		record := func(e ast.Expr) {
+			if sel, ok := e.(*ast.SelectorExpr); ok {
+				if field, ok := pkg.TypesInfo.ObjectOf(sel.Sel).(*types.Var); ok {
+					fields[field.Origin()] = true
+				}
+			}
+		}
+		for _, file := range pkg.Syntax {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					for _, lhs := range x.Lhs {
+						record(lhs)
+					}
+				case *ast.UnaryExpr:
+					if x.Op == token.AND {
+						record(x.X)
+					}
+				case *ast.CompositeLit:
+					if t, ok := pkg.TypesInfo.TypeOf(x).Underlying().(*types.Struct); ok {
+						for i, e := range x.Elts {
+							if kv, ok := e.(*ast.KeyValueExpr); ok {
+								fields[pkg.TypesInfo.ObjectOf(kv.Key.(*ast.Ident)).(*types.Var).Origin()] = true
+							} else {
+								fields[t.Field(i).Origin()] = true
+							}
+						}
+					}
+				case *ast.RangeStmt:
+					if x.Tok == token.ASSIGN {
+						record(x.Key)
+						record(x.Value)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return fields
+}
+
 func rejectResourceDirectives(pkg *packages.Package) []error {
 	var errs []error
 	for _, file := range pkg.Syntax {
@@ -449,6 +546,8 @@ func addResource(out *ModeDeclarations, spec resourceDeclarationSpec, tracer *so
 			continue
 		}
 		checkNames(spec.pkg, spec.value, &errs, fieldNames...)
+		// A declared [0]T has no IDs but is still a resource field.
+		out.Resources.FieldIDs[field] = make([]int, 0, len(fieldNames))
 		for index, name := range fieldNames {
 			label := field.Name()
 			if len(fieldNames) > 1 {

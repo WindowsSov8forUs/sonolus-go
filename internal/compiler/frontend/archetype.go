@@ -470,6 +470,10 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		c.errs = append(c.errs, declarationError(pkg, field.Pos(), "name is only valid for imported or exported fields; remove name from this tag"))
 		return
 	}
+	if handleStorage(field.Type(), true) {
+		c.errs = append(c.errs, declarationError(pkg, field.Pos(), unsupportedHandle))
+		return
+	}
 	offsetStorage := storage
 	if storage == "imported" || storage == "data" {
 		offsetStorage = "data"

@@ -368,6 +368,14 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 	if len(errs) > 0 {
 		return nil, sortedErrors(errs)
 	}
+	out.Resources.assignedStreams = assignedStreamFields(userPackages)
+	for _, declaration := range out.Archetypes {
+		for _, field := range declaration.Fields {
+			if field.Storage == "imported" {
+				out.Resources.assignedStreams[field.Object.Origin()] = true
+			}
+		}
+	}
 	for _, candidate := range globalPackages {
 		globals, globalErrs := lowerGlobalCallbacks(packagesByTypes, candidate.pkg, &out.Resources, out.Configuration, levelGlobalFields, out.PackageGlobals, out.PackagePointers, out.PackageInitialization, m, candidate.jobs, options.RuntimeChecks)
 		errs = append(errs, globalErrs...)
