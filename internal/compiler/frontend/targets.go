@@ -136,6 +136,11 @@ func (l *lowerer) keepLocal(id int) {
 		l.keptLocals = map[int]bool{}
 	}
 	l.keptLocals[id] = true
+	if static := l.staticLocals[id]; static != nil {
+		indexes := map[int]bool{}
+		collectLocalIDsExpr(static.offset, indexes)
+		l.keepLocals(indexes)
+	}
 }
 
 func (l *lowerer) keepLocals(ids map[int]bool) {
@@ -1502,49 +1507,56 @@ func (l *lowerer) sameAddress(left, right []ir.Place, node ast.Node) ir.Expr {
 	if len(left) == 0 || len(left) != len(right) {
 		return nil
 	}
-	leftBase, leftOffset, leftDynamic := l.placeOffset(left[0], node)
-	rightBase, rightOffset, rightDynamic := l.placeOffset(right[0], node)
-	if leftBase != rightBase || !leftDynamic && !rightDynamic && leftOffset != rightOffset {
+	leftBase, leftOffset := l.placeOffset(left[0], node)
+	rightBase, rightOffset := l.placeOffset(right[0], node)
+	_, leftFixed := leftOffset.(ir.Const)
+	_, rightFixed := rightOffset.(ir.Const)
+	if leftBase != rightBase || leftFixed && rightFixed && leftOffset != rightOffset {
 		return nil
 	}
 	return l.pure(resource.RuntimeFunctionEqual, node, leftOffset, rightOffset)
 }
 
-func (l *lowerer) placeOffset(place ir.Place, node ast.Node) (base any, offset ir.Expr, dynamic bool) {
-	origin := func(id int) any {
-		if v := l.staticLocals[id]; v != nil {
-			return v
+func (l *lowerer) placeOffset(place ir.Place, node ast.Node) (base any, offset ir.Expr) {
+	local := func(id int, offset ir.Expr) (any, ir.Expr) {
+		if static := l.staticLocals[id]; static != nil {
+			return static.variable, l.addOffsets(static.offset, offset, node)
 		}
-		return id
-	}
-	linear := func(index ir.Expr, stride, offset int) (ir.Expr, bool) {
-		if value, constant := index.(ir.Const); constant {
-			return ir.Const{Value: value.Value*float64(stride) + float64(offset)}, false
-		}
-		result := index
-		if stride != 1 {
-			result = l.pure(resource.RuntimeFunctionMultiply, node, result, ir.Const{Value: float64(stride)})
-		}
-		if offset != 0 {
-			result = l.pure(resource.RuntimeFunctionAdd, node, result, ir.Const{Value: float64(offset)})
-		}
-		return result, true
+		return id, offset
 	}
 	switch place := place.(type) {
 	case ir.LocalPlace:
-		return origin(place.ID), ir.Const{Value: float64(place.Offset)}, false
+		return local(place.ID, ir.Const{Value: float64(place.Offset)})
 	case ir.IndexedLocalPlace:
-		offset, dynamic := linear(place.Index, place.Stride, place.Base+place.Offset)
-		return origin(place.ID), offset, dynamic
+		return local(place.ID, l.linearOffset(place.Index, place.Stride, place.Base+place.Offset, node))
 	case ir.MemoryPlace:
-		stride := place.Stride
-		if stride == 0 {
-			stride = 1
-		}
-		offset, dynamic := linear(place.Index, stride, place.Offset)
-		return place.Storage, offset, dynamic
+		return place.Storage, l.linearOffset(place.Index, max(place.Stride, 1), place.Offset, node)
 	}
-	return nil, nil, false
+	return nil, nil
+}
+
+func (l *lowerer) linearOffset(index ir.Expr, stride, offset int, node ast.Node) ir.Expr {
+	if value, constant := index.(ir.Const); constant {
+		return ir.Const{Value: value.Value*float64(stride) + float64(offset)}
+	}
+	if stride != 1 {
+		index = l.pure(resource.RuntimeFunctionMultiply, node, index, ir.Const{Value: float64(stride)})
+	}
+	return l.addOffsets(index, ir.Const{Value: float64(offset)}, node)
+}
+
+func (l *lowerer) addOffsets(left, right ir.Expr, node ast.Node) ir.Expr {
+	a, leftFixed := left.(ir.Const)
+	b, rightFixed := right.(ir.Const)
+	switch {
+	case leftFixed && rightFixed:
+		return ir.Const{Value: a.Value + b.Value}
+	case leftFixed && a.Value == 0:
+		return right
+	case rightFixed && b.Value == 0:
+		return left
+	}
+	return l.pure(resource.RuntimeFunctionAdd, node, left, right)
 }
 
 // detachTargets copies a pointer or container read from a variable that an

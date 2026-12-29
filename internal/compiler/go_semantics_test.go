@@ -136,6 +136,34 @@ func runSemanticsTable(t *testing.T, cases []semanticsCase) {
 	}
 }
 
+func TestPackageTableAddresses(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "large_table_pointer_receiver",
+			top: `type Row struct { A, B, C, D, E, F, G, H float64 }
+func (r *Row) Get(x float64) float64 { return r.A*x + r.B }
+var rows = [600]Row{317: {A: 1.25, B: 3}}`,
+			body: "i := int(n.In)\nn.Out = rows[i].Get(2)",
+			in:   317,
+			want: 5.5,
+		},
+		{
+			name: "address_survives_inlined_call",
+			top: `type Row struct { X, Y float64 }
+var rows = [3]Row{{1, 2}, {5, 3}, {9, 4}}
+func read(k int) float64 { return rows[k].X }`,
+			body: `var p *Row
+i := int(n.In)
+pick := func(k int) { p = &rows[k+1] }
+pick(i)
+n.Out = read(i+1)
+if p == &rows[i+1] && p != &rows[i] { n.Out += p.Y }`,
+			in:   1,
+			want: 13,
+		},
+	})
+}
+
 func TestParentheses(t *testing.T) {
 	runSemanticsTable(t, []semanticsCase{
 		{
