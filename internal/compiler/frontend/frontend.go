@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/types"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,8 +40,8 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 	levelGlobalOffsets := map[string]int{}
 	levelGlobalFields := map[*types.Var]*LevelGlobalFieldDeclaration{}
 	type globalPackage struct {
-		pkg       *packages.Package
-		hasMarker bool
+		pkg  *packages.Package
+		jobs []callbackJob
 	}
 	var globalPackages []globalPackage
 	userPackages := collectPackages(pkg)
@@ -125,7 +126,7 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 					continue
 				}
 				if _, ok := variableInitializer(p, vars[0]); !ok {
-					errs = append(errs, fmt.Errorf("%s: level %s singleton must have one explicit initializer", vars[0].Name(), kind))
+					errs = append(errs, declarationError(p, vars[0].Pos(), "%s: level %s singleton must have one explicit initializer", vars[0].Name(), kind))
 					continue
 				}
 				declaration, globalErrs := parseLevelGlobal(p, named, vars[0], tracer, kind, storage, levelGlobalOffsets[storage])
@@ -215,7 +216,11 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 				continue
 			}
 		}
-		globalPackages = append(globalPackages, globalPackage{pkg: p, hasMarker: hasGlobals})
+		jobs, jobErrs := globalCallbackJobs(p, m, hasGlobals)
+		errs = append(errs, jobErrs...)
+		if len(jobs) > 0 {
+			globalPackages = append(globalPackages, globalPackage{pkg: p, jobs: jobs})
+		}
 	}
 	packageGlobalOffset := levelGlobalOffsets["LevelMemory"]
 	packageStorage, packageStorageOK := packageGlobalStorage(m)
@@ -303,11 +308,6 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 			}
 		}
 	}
-	for _, candidate := range globalPackages {
-		globals, globalErrs := globalCallbacks(packagesByTypes, candidate.pkg, &out.Resources, out.Configuration, levelGlobalFields, out.PackageGlobals, out.PackagePointers, out.PackageInitialization, m, candidate.hasMarker, options.RuntimeChecks)
-		errs = append(errs, globalErrs...)
-		out.Globals = append(out.Globals, globals...)
-	}
 	sort.Slice(out.Archetypes, func(i, j int) bool {
 		if out.Archetypes[i].Name == out.Archetypes[j].Name {
 			return out.Archetypes[i].PackagePath < out.Archetypes[j].PackagePath
@@ -325,7 +325,8 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 		}
 		archetypes[declaration.Named] = archetypeBinding{id: id, declaration: declaration}
 	}
-	for _, declaration := range out.Archetypes {
+	jobsByArch := make([][]callbackJob, len(out.Archetypes))
+	for i, declaration := range out.Archetypes {
 		if declaration.Abstract {
 			continue
 		}
@@ -334,7 +335,26 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 			errs = append(errs, fmt.Errorf("%s: archetype source package is unavailable", declaration.Name))
 			continue
 		}
-		errs = append(errs, lowerArchetypeCallbacks(packagesByTypes, owner, declaration, &out.Resources, out.Configuration, levelGlobalFields, out.PackageGlobals, out.PackagePointers, out.PackageInitialization, archetypes, m, options.RuntimeChecks)...)
+		jobs, jobErrs := archetypeCallbackJobs(packagesByTypes, owner, declaration, m)
+		jobsByArch[i] = jobs
+		errs = append(errs, jobErrs...)
+	}
+	// The lowerer assumes complete storage layouts, even for fields used by another package.
+	if len(errs) > 0 {
+		return nil, sortedErrors(errs)
+	}
+	for _, candidate := range globalPackages {
+		globals, globalErrs := lowerGlobalCallbacks(packagesByTypes, candidate.pkg, &out.Resources, out.Configuration, levelGlobalFields, out.PackageGlobals, out.PackagePointers, out.PackageInitialization, m, candidate.jobs, options.RuntimeChecks)
+		errs = append(errs, globalErrs...)
+		out.Globals = append(out.Globals, globals...)
+	}
+
+	for i, declaration := range out.Archetypes {
+		if declaration.Abstract {
+			continue
+		}
+		owner := packagesByTypes[declaration.Named.Obj().Pkg()]
+		errs = append(errs, lowerArchetypeCallbacks(packagesByTypes, owner, declaration, jobsByArch[i], &out.Resources, out.Configuration, levelGlobalFields, out.PackageGlobals, out.PackagePointers, out.PackageInitialization, archetypes, m, options.RuntimeChecks)...)
 	}
 	concrete := out.Archetypes[:0]
 	for _, declaration := range out.Archetypes {
@@ -344,14 +364,18 @@ func parsePackage(pkg *packages.Package, m mode.Mode, options Options) (*ModeDec
 	}
 	out.Archetypes = concrete
 	if len(errs) > 0 {
-		messages := make([]string, len(errs))
-		for i, err := range errs {
-			messages[i] = err.Error()
-		}
-		sort.Strings(messages)
-		return nil, fmt.Errorf("%s", strings.Join(messages, "\n"))
+		return nil, sortedErrors(errs)
 	}
 	return out, nil
+}
+
+func sortedErrors(errs []error) error {
+	messages := make([]string, len(errs))
+	for i, err := range errs {
+		messages[i] = err.Error()
+	}
+	sort.Strings(messages)
+	return fmt.Errorf("%s", strings.Join(slices.Compact(messages), "\n"))
 }
 
 var orderedModes = []mode.Mode{

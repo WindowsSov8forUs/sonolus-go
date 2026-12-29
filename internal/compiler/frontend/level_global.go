@@ -1,8 +1,11 @@
 package frontend
 
 import (
+	"errors"
 	"fmt"
+	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"math"
 	"slices"
@@ -315,6 +318,8 @@ func sameLevelGlobalLayout(left, right *LevelGlobalFieldDeclaration) bool {
 	return true
 }
 
+var errLevelInitialValue = errors.New("runtime level global fields must have zero initial values; initialize them in Preprocess")
+
 func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.Var, name, kind, storage string, absoluteOffset int) (*LevelGlobalFieldDeclaration, []error) {
 	declaration := &LevelGlobalFieldDeclaration{GoName: name, Kind: kind, Storage: storage, Offset: absoluteOffset, Type: t, Object: object}
 	if containsScopeEntityView(t) {
@@ -433,7 +438,7 @@ func parseLevelGlobalNode(value source.StaticValue, t types.Type, object *types.
 		declaration.InitialValue = value
 		declaration.HasInitialValue = true
 	} else if !staticZero(value) {
-		return declaration, []error{fmt.Errorf("%s: runtime level global fields must have zero initial values", name)}
+		return declaration, []error{fmt.Errorf("%s: %w", name, errLevelInitialValue)}
 	}
 	size, err := layoutSize(t)
 	if err != nil {
@@ -451,7 +456,7 @@ func parseLevelGlobal(pkg *packages.Package, named *types.Named, singleton *type
 	}
 	binding, err := tracer.EvalObject(singleton)
 	if err != nil {
-		return result, []error{fmt.Errorf("%s: level global singleton must be statically evaluable: %w", singleton.Name(), err)}
+		return result, []error{declarationError(pkg, singleton.Pos(), "%s: level global singleton must be statically evaluable; use a constant or zero initializer", singleton.Name())}
 	}
 	value := binding.Value
 	var errs []error
@@ -478,10 +483,39 @@ func parseLevelGlobal(pkg *packages.Package, named *types.Named, singleton *type
 			continue
 		}
 		declaration, fieldErrs := parseLevelGlobalNode(fieldValue, field.Type(), field, named.Obj().Name()+"."+field.Name(), kind, storage, offset)
-		errs = append(errs, fieldErrs...)
+		for _, err := range fieldErrs {
+			pos := field.Pos()
+			if errors.Is(err, errLevelInitialValue) {
+				pos = levelFieldPosition(pkg, singleton, index, field)
+			}
+			errs = append(errs, declarationError(pkg, pos, "%v", err))
+		}
 		result.Fields = append(result.Fields, declaration)
 		offset += declaration.Size
 	}
 	result.Size = offset - base
 	return result, errs
+}
+
+func levelFieldPosition(pkg *packages.Package, obj *types.Var, index int, field *types.Var) token.Pos {
+	init, ok := variableInitializer(pkg, obj)
+	if !ok {
+		return field.Pos()
+	}
+	expr := ast.Unparen(init)
+	if ptr, ok := expr.(*ast.UnaryExpr); ok && ptr.Op == token.AND {
+		expr = ast.Unparen(ptr.X)
+	}
+	if lit, ok := expr.(*ast.CompositeLit); ok {
+		for i, elt := range lit.Elts {
+			if pair, keyed := elt.(*ast.KeyValueExpr); keyed {
+				if id, ok := pair.Key.(*ast.Ident); ok && id.Name == field.Name() {
+					return id.Pos()
+				}
+			} else if index == i {
+				return elt.Pos()
+			}
+		}
+	}
+	return init.Pos()
 }

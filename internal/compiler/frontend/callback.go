@@ -95,7 +95,14 @@ func calledObject(pkg *packages.Package, expr ast.Expr) types.Object {
 	}
 }
 
-func globalCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *packages.Package, resources *ModeResources, configuration *ConfigurationDeclaration, levelGlobalFields map[*types.Var]*LevelGlobalFieldDeclaration, packageGlobals map[*source.StaticObject]*LevelGlobalFieldDeclaration, packagePointers map[*types.Var]*LevelGlobalFieldDeclaration, packageInitialization *PackageInitializationDeclaration, m mode.Mode, hasMarker bool, checks RuntimeChecks) ([]*CallbackDeclaration, []error) {
+type callbackJob struct {
+	key  string
+	fn   *types.Func
+	pkg  *packages.Package
+	decl *ast.FuncDecl
+}
+
+func globalCallbackJobs(pkg *packages.Package, m mode.Mode, hasMarker bool) ([]callbackJob, []error) {
 	if !hasMarker {
 		return nil, nil
 	}
@@ -106,7 +113,7 @@ func globalCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *
 	if m == mode.ModeTutorial {
 		wanted["Preprocess"], wanted["Navigate"], wanted["Update"] = "void", "void", "void"
 	}
-	var result []*CallbackDeclaration
+
 	var errs []error
 	knownGlobalNames := map[string]bool{
 		"UpdateSpawn": true,
@@ -131,11 +138,6 @@ func globalCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	type callbackJob struct {
-		name string
-		fn   *types.Func
-		decl *ast.FuncDecl
-	}
 	var jobs []callbackJob
 	for _, name := range names {
 		signature := wanted[name]
@@ -148,8 +150,14 @@ func globalCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *
 			continue
 		}
 		decl := findFuncDecl(pkg, obj)
-		jobs = append(jobs, callbackJob{name: name, fn: obj, decl: decl})
+		jobs = append(jobs, callbackJob{key: callbackKey(name), fn: obj, pkg: pkg, decl: decl})
 	}
+	return jobs, errs
+}
+
+func lowerGlobalCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *packages.Package, resources *ModeResources, configuration *ConfigurationDeclaration, levelGlobalFields map[*types.Var]*LevelGlobalFieldDeclaration, packageGlobals map[*source.StaticObject]*LevelGlobalFieldDeclaration, packagePointers map[*types.Var]*LevelGlobalFieldDeclaration, packageInitialization *PackageInitializationDeclaration, m mode.Mode, jobs []callbackJob, checks RuntimeChecks) ([]*CallbackDeclaration, []error) {
+	var result []*CallbackDeclaration
+	var errs []error
 	callbacks := make([]*CallbackDeclaration, len(jobs))
 	jobErrs := make([][]error, len(jobs))
 	var wg sync.WaitGroup
@@ -157,7 +165,7 @@ func globalCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *
 		wg.Add(1)
 		go func(i int, job callbackJob) {
 			defer wg.Done()
-			key := callbackKey(job.name)
+			key := job.key
 			bodyIR, usesPackageInitialization, lowerErrs := lowerCallback(packagesByTypes, pkg, job.decl, job.fn, nil, resources, configuration, levelGlobalFields, packageGlobals, packagePointers, packageInitialization, nil, nil, m, key, checks)
 			callbacks[i] = &CallbackDeclaration{Name: key, Function: job.fn, Decl: job.decl, IR: bodyIR, UsesPackageInitialization: usesPackageInitialization}
 			jobErrs[i] = lowerErrs

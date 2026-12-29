@@ -1022,6 +1022,13 @@ func TestEntityRefGetSurvivesOptimizationAndBackend(t *testing.T) {
 	}
 }
 
+func TestArchetypeInterfaceStorage(t *testing.T) {
+	_, err := parseMode(mode.ModePlay, "./testdata/invalidinterfacestorage")
+	if err == nil || !strings.Contains(err.Error(), "Reader.Invalid: archetype interface fields require shared storage") {
+		t.Fatalf("unexpected interface storage error: %v", err)
+	}
+}
+
 func TestEntityRefGetRejectsInaccessibleFieldsAndEscapes(t *testing.T) {
 	_, err := parseMode(mode.ModePlay, "./testdata/invalidentityref")
 	if err == nil {
@@ -1035,7 +1042,6 @@ func TestEntityRefGetRejectsInaccessibleFieldsAndEscapes(t *testing.T) {
 		"cannot be stored in interface",
 		"EntityRef.Get fields cannot be addressed",
 		"EntityRef.Get views cannot be explicitly dereferenced",
-		"Reader.Invalid: archetype interface fields require shared storage",
 		"EntityDataArray storage is read-only",
 		"EntitySharedMemoryArray storage is read-only",
 	} {

@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"go/ast"
 	"go/types"
 	"math"
 	"sort"
@@ -553,16 +552,10 @@ func inheritArchetypeLayout(derived, base *ArchetypeDeclaration, errs *[]error) 
 	return true
 }
 
-func lowerArchetypeCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *packages.Package, result *ArchetypeDeclaration, resources *ModeResources, configuration *ConfigurationDeclaration, levelGlobalFields map[*types.Var]*LevelGlobalFieldDeclaration, packageGlobals map[*source.StaticObject]*LevelGlobalFieldDeclaration, packagePointers map[*types.Var]*LevelGlobalFieldDeclaration, packageInitialization *PackageInitializationDeclaration, archetypes map[*types.Named]archetypeBinding, m mode.Mode, checks RuntimeChecks) []error {
+func archetypeCallbackJobs(packagesByTypes map[*types.Package]*packages.Package, pkg *packages.Package, result *ArchetypeDeclaration, m mode.Mode) ([]callbackJob, []error) {
 	var errs []error
 	methodSet := types.NewMethodSet(types.NewPointer(result.Named))
 	foundOrders := map[string]bool{}
-	type callbackJob struct {
-		key  string
-		fn   *types.Func
-		pkg  *packages.Package
-		decl *ast.FuncDecl
-	}
 	var jobs []callbackJob
 	for i := 0; i < methodSet.Len(); i++ {
 		fn, ok := methodSet.At(i).Obj().(*types.Func)
@@ -598,6 +591,16 @@ func lowerArchetypeCallbacks(packagesByTypes map[*types.Package]*packages.Packag
 		decl := findFuncDecl(callbackPkg, fn)
 		jobs = append(jobs, callbackJob{key: key, fn: fn, pkg: callbackPkg, decl: decl})
 	}
+	for key := range result.CallbackOrders {
+		if !foundOrders[key] {
+			errs = append(errs, fmt.Errorf("%s: callback order for missing or invalid callback %q", result.Named.Obj().Name(), key))
+		}
+	}
+	return jobs, errs
+}
+
+func lowerArchetypeCallbacks(packagesByTypes map[*types.Package]*packages.Package, pkg *packages.Package, result *ArchetypeDeclaration, jobs []callbackJob, resources *ModeResources, configuration *ConfigurationDeclaration, levelGlobalFields map[*types.Var]*LevelGlobalFieldDeclaration, packageGlobals map[*source.StaticObject]*LevelGlobalFieldDeclaration, packagePointers map[*types.Var]*LevelGlobalFieldDeclaration, packageInitialization *PackageInitializationDeclaration, archetypes map[*types.Named]archetypeBinding, m mode.Mode, checks RuntimeChecks) []error {
+	var errs []error
 	callbacks := make([]*CallbackDeclaration, len(jobs))
 	jobErrs := make([][]error, len(jobs))
 	var wg sync.WaitGroup
@@ -623,11 +626,6 @@ func lowerArchetypeCallbacks(packagesByTypes map[*types.Package]*packages.Packag
 			bodyIR, lowerErrs := lowerSyntheticPackagePreprocess(packagesByTypes, pkg, packageGlobals, packageInitialization, m, name, result.Named.Obj().Pos())
 			result.Callbacks = append(result.Callbacks, &CallbackDeclaration{Name: "preprocess", IR: bodyIR})
 			errs = append(errs, lowerErrs...)
-		}
-	}
-	for key := range result.CallbackOrders {
-		if !foundOrders[key] {
-			errs = append(errs, fmt.Errorf("%s: callback order for missing or invalid callback %q", result.Named.Obj().Name(), key))
 		}
 	}
 	sort.Slice(result.Callbacks, func(i, j int) bool { return result.Callbacks[i].Name < result.Callbacks[j].Name })
