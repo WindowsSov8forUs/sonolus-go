@@ -668,3 +668,14 @@ func TestNewExpressionInitialValue(t *testing.T) {
 		},
 	})
 }
+
+func TestMinMaxVariadicArities(t *testing.T) {
+	runSemanticsTable(t, []semanticsCase{
+		{
+			name: "single_and_multi_arg_min_max",
+			body: "calls := 0.0\nonce := func(v float64) float64 { calls++; return v }\nn.Out = min(once(n.In)) + max(once(4)) + min(9, n.In, 7, 2) + max(1, n.In, 8, 3) + calls*100",
+			in:   5,
+			want: 219,
+		},
+	})
+}

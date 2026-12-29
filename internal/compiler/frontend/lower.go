@@ -6961,7 +6961,11 @@ func (l *lowerer) builtinCall(n *ast.CallExpr, builtin *types.Builtin) lowerValu
 		if builtin.Name() == "max" {
 			function = resource.RuntimeFunctionMax
 		}
-		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{l.pure(function, n, values...)}}
+		result := values[0]
+		for _, value := range values[1:] {
+			result = l.pure(function, n, result, value)
+		}
+		return lowerValue{type_: l.typeOf(n), slots: []ir.Expr{result}}
 	}
 	if builtin.Name() != "len" && builtin.Name() != "cap" {
 		l.errorAt(n, "Go builtin %s is not supported by the frozen callback subset", builtin.Name())
