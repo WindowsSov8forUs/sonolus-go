@@ -3198,18 +3198,22 @@ func (l *lowerer) isZeroSizeType(t types.Type) bool {
 	return false
 }
 
-// zeroRuntimeValue is the zero value of t in memory. A nil entity view is -1.
+// zeroRuntimeValue is the zero value of t in memory. Nil entity views and unassigned buckets use -1.
 func (l *lowerer) zeroRuntimeValue(t types.Type) lowerValue {
 	t = l.resolveType(t)
+	usesMinusOne := func(part types.Type) bool {
+		_, view := l.entityBinding(part)
+		return view || !isPointerType(part) && typeID(part) == rootID("Bucket")
+	}
 	slots := []ir.Expr{}
 	var add func(types.Type)
 	add = func(part types.Type) {
 		part = l.resolveType(part)
-		if _, view := l.entityBinding(part); view {
+		if usesMinusOne(part) {
 			slots = append(slots, ir.Const{Value: -1})
 			return
 		}
-		if l.containsEntityView(part) {
+		if containsType(part, usesMinusOne) {
 			switch underlying := part.Underlying().(type) {
 			case *types.Struct:
 				for field := range underlying.Fields() {
@@ -3232,7 +3236,7 @@ func (l *lowerer) zeroRuntimeValue(t types.Type) lowerValue {
 			slots = append(slots, ir.Const{})
 		}
 	}
-	if l.containsEntityView(t) {
+	if containsType(t, usesMinusOne) {
 		add(t)
 	} else {
 		for range l.runtimeTypeOf(t).Slots {
@@ -5449,6 +5453,9 @@ func (l *lowerer) composite(n *ast.CompositeLit) lowerValue {
 		return l.aggregateComposite(n, t)
 	}
 	out := l.zeroRuntimeValue(t)
+	if typeID(t) == rootID("Bucket") {
+		return out
+	}
 	if st, ok := types.Unalias(t).Underlying().(*types.Struct); ok {
 		values := make([]lowerValue, st.NumFields())
 		for i := range values {
@@ -7477,6 +7484,51 @@ func facadeReceiverName(expr ast.Expr) string {
 	}
 }
 
+// Follow copies emitted for receivers. A branch, dynamic index or other
+// non-constant source leaves the check to the caller at runtime.
+func (l *lowerer) knownHandle(expr ir.Expr) (float64, bool) {
+	ins := l.current().Instructions
+	for {
+		if c, ok := expr.(ir.Const); ok {
+			return c.Value, true
+		}
+		load, ok := expr.(ir.Load)
+		if !ok {
+			return 0, false
+		}
+		p, ok := load.Place.(ir.LocalPlace)
+		if !ok {
+			return 0, false
+		}
+		found := false
+		for len(ins) > 0 {
+			last := len(ins) - 1
+			st, ok := ins[last].(ir.Store)
+			ins = ins[:last]
+			if !ok {
+				continue
+			}
+			switch target := st.Place.(type) {
+			case ir.IndexedLocalPlace:
+				if target.ID == p.ID {
+					return 0, false
+				}
+			case ir.LocalPlace:
+				if target.ID == p.ID && target.Offset == p.Offset {
+					expr = st.Value
+					found = true
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return 0, false
+		}
+	}
+}
+
 func (l *lowerer) memoryCall(n *ast.CallExpr, recipe catalog.Recipe, args []lowerValue) lowerValue {
 	storage, offset := recipe.Storage, recipe.Offset
 	if selector, ok := n.Fun.(*ast.SelectorExpr); ok {
@@ -7507,6 +7559,12 @@ func (l *lowerer) memoryCall(n *ast.CallExpr, recipe catalog.Recipe, args []lowe
 			return zeroValue(l.typeOf(n))
 		}
 		index = args[recipe.IndexArg].slots[0]
+		if storage == "LevelBucket" {
+			if id, ok := l.knownHandle(index); ok && id == -1 {
+				l.errorAt(n, "cannot use an unassigned Bucket; select a bucket from a BucketsResource before accessing its window")
+				return l.placeholderValue(l.typeOf(n), n)
+			}
+		}
 		if recipe.JudgmentIndex {
 			if judgment, ok := index.(ir.Const); ok {
 				if judgment.Value < 1 || judgment.Value > 3 || judgment.Value != math.Trunc(judgment.Value) {
