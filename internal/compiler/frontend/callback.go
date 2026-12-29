@@ -102,8 +102,15 @@ type callbackJob struct {
 	decl *ast.FuncDecl
 }
 
-func globalCallbackJobs(pkg *packages.Package, m mode.Mode, hasMarker bool) ([]callbackJob, []error) {
-	if !hasMarker {
+func globalName(name string) bool {
+	return name == "UpdateSpawn" || name == "Preprocess" || name == "Update" || name == "Navigate"
+}
+func globalFunctionError(pkg *packages.Package, obj types.Object) error {
+	return declarationError(pkg, obj.Pos(), "%s must be a package function; use a func declaration without a receiver", obj.Name())
+}
+
+func globalCallbackJobs(pkg *packages.Package, m mode.Mode, hasMarker, otherMarker, root bool) ([]callbackJob, []error) {
+	if !hasMarker && (!root || (m != mode.ModeTutorial && m != mode.ModeWatch) || pkg.Imports[source.SonolusPkgPath()+"/"+string(m)] == nil) {
 		return nil, nil
 	}
 	wanted := map[string]string{}
@@ -115,23 +122,32 @@ func globalCallbackJobs(pkg *packages.Package, m mode.Mode, hasMarker bool) ([]c
 	}
 
 	var errs []error
-	knownGlobalNames := map[string]bool{
-		"UpdateSpawn": true,
-		"Preprocess":  true,
-		"Navigate":    true,
-		"Update":      true,
-	}
 	for _, name := range pkg.Types.Scope().Names() {
-		object, ok := pkg.Types.Scope().Lookup(name).(*types.Func)
-		if !ok || !object.Exported() {
+		obj := pkg.Types.Scope().Lookup(name)
+		if !obj.Exported() {
 			continue
 		}
-		signature, _ := object.Type().(*types.Signature)
-		if signature != nil && signature.Recv() == nil {
-			if !knownGlobalNames[name] {
-				errs = append(errs, fmt.Errorf("%s: unknown %s global callback", name, m))
+		fn, ok := obj.(*types.Func)
+		if !hasMarker {
+			if ok && wanted[name] != "" && validCallbackSignature(fn, wanted[name], false) == nil {
+				errs = append(errs, declarationError(pkg, obj.Pos(), "%s requires a GlobalCallbacks declaration; embed %s.GlobalCallbacks in a singleton", name, m))
 			}
+			continue
 		}
+		if !ok {
+			if _, variable := obj.(*types.Var); variable && globalName(name) {
+				if _, callable := obj.Type().Underlying().(*types.Signature); callable {
+					errs = append(errs, globalFunctionError(pkg, obj))
+				}
+			}
+		} else if !globalName(name) {
+			errs = append(errs, declarationError(pkg, obj.Pos(), "%s: unknown %s global callback; use a lowercase name for helpers", name, m))
+		} else if wanted[name] == "" && !otherMarker {
+			errs = append(errs, declarationError(pkg, obj.Pos(), "%s is not a %s global callback; move it to its mode file", name, m))
+		}
+	}
+	if !hasMarker {
+		return nil, errs
 	}
 	names := make([]string, 0, len(wanted))
 	for name := range wanted {

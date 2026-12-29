@@ -4,7 +4,8 @@ package main
 
 import "github.com/WindowsSov8forUs/sonolus-go/v2/sonolus"
 
-const noteCapacity = 4096
+// Results and judgements share the 4096-slot LevelMemory block.
+const noteCapacity = 4096 / (7 + 10)
 
 type noteSimulateResult struct {
 	NoteID          int

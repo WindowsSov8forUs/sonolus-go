@@ -301,7 +301,7 @@ func TestInterfaceComparison(t *testing.T) {
 		{
 			name:    "switch_invalid_tag_reports_without_panic",
 			body:    "switch int(n.In) & 3 {\ncase 0:\n\tn.Out = 1\n}",
-			wantErr: "unsupported binary operation &",
+			wantErr: "runtime bitwise operators are not supported",
 		},
 		{
 			name:    "switch_current_entity_with_view_reports_ref_hint",

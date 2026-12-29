@@ -4377,6 +4377,17 @@ func dependsOnLocalsOnly(expression ir.Expr) bool {
 	return false
 }
 
+const bitwiseError = "runtime bitwise operators are not supported; use arithmetic or a compile-time constant"
+
+func bitwise(op token.Token) bool {
+	switch op {
+	case token.AND, token.OR, token.XOR, token.SHL, token.SHR, token.AND_NOT,
+		token.AND_ASSIGN, token.OR_ASSIGN, token.XOR_ASSIGN, token.SHL_ASSIGN, token.SHR_ASSIGN, token.AND_NOT_ASSIGN:
+		return true
+	}
+	return false
+}
+
 // operand lowers an expression that may be assigned to or addressed.
 func (l *lowerer) operand(expr ast.Expr) lowerValue {
 	_, isCall := expr.(*ast.CallExpr)
@@ -4498,6 +4509,10 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 		v.type_ = pointer.Elem()
 		return derefCurrentEntity(v)
 	case *ast.UnaryExpr:
+		if n.Op == token.XOR {
+			l.errorAt(n, bitwiseError)
+			return l.placeholderValue(l.typeOf(n), n)
+		}
 		upcast := n.Op == token.AND && l.markEntityBaseUse(n.X)
 		lowerOperand := l.expr
 		if n.Op == token.AND {
@@ -4561,6 +4576,10 @@ func (l *lowerer) operand(expr ast.Expr) lowerValue {
 			return zeroValue(l.typeOf(n))
 		}
 	case *ast.BinaryExpr:
+		if bitwise(n.Op) {
+			l.errorAt(n, bitwiseError)
+			return l.placeholderValue(l.typeOf(n), n)
+		}
 		if n.Op == token.LAND || n.Op == token.LOR {
 			return l.shortCircuit(n)
 		}
@@ -11948,6 +11967,10 @@ func (l *lowerer) assign(n *ast.AssignStmt) {
 			}
 			return
 		}
+	}
+	if bitwise(n.Tok) {
+		l.errorAt(n, bitwiseError)
+		return
 	}
 	if len(n.Lhs) == 1 && len(n.Rhs) == 1 {
 		if _, callableArray := callableArrayType(l.typeOf(n.Lhs[0])); callableArray {

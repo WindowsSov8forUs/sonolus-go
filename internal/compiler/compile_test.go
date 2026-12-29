@@ -793,18 +793,18 @@ func TestLargePersistentLevelGlobalPoolCompiles(t *testing.T) {
 		t.Fatalf("level globals = %+v", declarations.LevelGlobals)
 	}
 	declaration := declarations.LevelGlobals[0]
-	if declaration.TypeName != "SimulatorMemory" || declaration.Size != 69632 || len(declaration.Fields) != 2 {
+	if declaration.TypeName != "SimulatorMemory" || declaration.Size != 4080 || len(declaration.Fields) != 2 {
 		t.Fatalf("large persistent level global layout = %+v", declaration)
 	}
 	results := declaration.Fields[0]
-	if len(results.Elements) != 4096 || results.ElementStride != 7 {
+	if len(results.Elements) != 240 || results.ElementStride != 7 {
 		t.Fatalf("results layout = %+v", results)
 	}
 	if judgement := results.Elements[0].Fields[3]; judgement.PersistentKind != "pointer" || judgement.Size != 1 {
 		t.Fatalf("judgement pointer layout = %+v", judgement)
 	}
 	judgements := declaration.Fields[1]
-	if judgements.Size != 40960 || len(judgements.Elements) != 0 {
+	if judgements.Size != 2400 || len(judgements.Elements) != 0 {
 		t.Fatalf("judgements layout = %+v", judgements)
 	}
 }

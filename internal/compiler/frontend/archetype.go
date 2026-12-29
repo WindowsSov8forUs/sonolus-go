@@ -127,7 +127,126 @@ func lowerSlotFieldName(name string) string {
 	return string(runes)
 }
 
+func validDefault(t types.Type, x float64) bool {
+	if math.IsInf(x, 0) || math.IsNaN(x) {
+		return false
+	}
+	if typeID(t) == rootID("EntityRef") {
+		return x >= -1 && x == math.Trunc(x)
+	}
+	switch t := t.Underlying().(type) {
+	case *types.Basic:
+		if t.Info()&types.IsBoolean != 0 {
+			return x == 0 || x == 1
+		}
+		if t.Info()&types.IsInteger != 0 {
+			bits := types.SizesFor("gc", "amd64").Sizeof(t) * 8
+			if x != math.Trunc(x) {
+				return false
+			}
+			if t.Info()&types.IsUnsigned != 0 {
+				return x >= 0 && x < math.Ldexp(1, int(bits))
+			}
+			limit := math.Ldexp(1, int(bits)-1)
+			return x >= -limit && x < limit
+		}
+		return t.Kind() != types.Float32 || math.Abs(x) <= math.MaxFloat32
+	case *types.Array:
+		return validDefault(t.Elem(), x)
+	case *types.Struct:
+		for i := 0; i < t.NumFields(); i++ {
+			ft := t.Field(i).Type()
+			if size, _ := layoutSize(ft); size == 1 {
+				return validDefault(ft, x)
+			}
+		}
+	}
+	return false
+}
+
 func parseBool(value string) (bool, error) { return strconv.ParseBool(value) }
+
+func isArchetypeBase(t types.Type, m mode.Mode) bool {
+	n, ok := namedType(types.Unalias(t))
+	if !ok {
+		return false
+	}
+	for _, marker := range structMarkers(n) {
+		if marker.id == markerID(m, "Archetype") {
+			return true
+		}
+	}
+	return false
+}
+
+// Walk only embedded fields of structural mixins. A declared archetype
+// already has a layout of its own, and a tagged base is resolved separately.
+func indirectArchetype(t types.Type, m mode.Mode, seen map[*types.TypeName]bool) bool {
+	n, ok := namedType(types.Unalias(t))
+	if !ok || seen[n.Obj()] {
+		return false
+	}
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	seen[n.Obj()] = true
+	for f := range st.Fields() {
+		if !f.Embedded() {
+			continue
+		}
+		child := f.Type()
+		if isArchetypeBase(child, m) || indirectArchetype(child, m, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func indirectBaseError(pkg *packages.Package, field *types.Var, m mode.Mode) error {
+	return declarationError(pkg, field.Pos(), "%s embeds an archetype indirectly; embed %s.Archetype and the base directly, and tag the base with archetype:\"base\"", field.Name(), m)
+}
+
+func missingArchetypeMarker(pkg *packages.Package, n *types.Named, m mode.Mode) error {
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok || callbacks[m] == nil {
+		return nil
+	}
+	var base, indirect *types.Var
+	hasBaseTag, intent := false, false
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		if f.Embedded() && isArchetypeBase(f.Type(), m) {
+			base = f
+			tag, _ := archetypeTag(st.Tag(i))
+			hasBaseTag = tag.Flags["base"]
+		} else if f.Embedded() && indirectArchetype(f.Type(), m, map[*types.TypeName]bool{}) {
+			indirect = f
+		}
+		if _, tagged := archetypeTag(st.Tag(i)); tagged {
+			intent = true
+		}
+	}
+	if base == nil && indirect == nil {
+		return nil
+	}
+	for i := 0; i < n.NumMethods(); i++ {
+		fn := n.Method(i)
+		if result := callbacks[m][fn.Name()]; result != "" && validCallbackSignature(fn, result, true) == nil {
+			intent = true
+		}
+	}
+	if hasBaseTag {
+		return declarationError(pkg, base.Pos(), "archetype base %s requires an archetype declaration; embed %s.Archetype directly", base.Name(), m)
+	}
+	if intent {
+		if indirect != nil {
+			return indirectBaseError(pkg, indirect, m)
+		}
+		return declarationError(pkg, base.Pos(), "%s must be tagged as an archetype base; embed %s.Archetype and add archetype:\"base\" to the base field", base.Name(), m)
+	}
+	return nil
+}
 
 func parseArchetype(packagesByTypes map[*types.Package]*packages.Package, pkg *packages.Package, named *types.Named, m mode.Mode, marker tagValue) (*ArchetypeDeclaration, []error) {
 	var errs []error
@@ -198,6 +317,13 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 		field := st.Field(i)
 		id := typeID(field.Type())
 		fieldPath := path + "." + field.Name()
+		if problem := archetypeTagProblem(st.Tag(i)); problem != "" {
+			if id == markerID(c.mode, "CallbackOrders") {
+				problem = "invalid callback order: " + problem
+			}
+			c.errs = append(c.errs, declarationError(pkg, field.Pos(), "%s; use one archetype tag with distinct keys", problem))
+			continue
+		}
 		if _, ok := sonolusTag(st.Tag(i)); ok {
 			replacement := `archetype:"memory"`
 			switch id {
@@ -209,6 +335,10 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 			c.errs = append(c.errs, fmt.Errorf("%s: %s: sonolus struct tags are no longer supported for archetypes; use %s", pkg.Fset.Position(field.Pos()), fieldPath, replacement))
 		}
 		if field.Embedded() {
+			if declaration && !isArchetypeBase(field.Type(), c.mode) && indirectArchetype(field.Type(), c.mode, map[*types.TypeName]bool{}) {
+				c.errs = append(c.errs, indirectBaseError(pkg, field, c.mode))
+				continue
+			}
 			if tag, ok := archetypeTag(st.Tag(i)); ok && tag.Flags["base"] {
 				c.errs = append(c.errs, validateTag(fieldPath, tag, []string{"base"}, nil)...)
 				if !declaration {
@@ -225,15 +355,34 @@ func (c *archetypeFieldCollector) collect(pkg *packages.Package, named *types.Na
 				}
 				continue
 			}
-			if declaration && id == markerID(c.mode, "CallbackOrders") {
+			if declaration && isArchetypeBase(field.Type(), c.mode) {
+				c.errs = append(c.errs, declarationError(pkg, field.Pos(), "%s must be tagged as an archetype base; add archetype:\"base\" to the embedded field", field.Name()))
+				continue
+			}
+			if id == markerID(c.mode, "CallbackOrders") {
+				if !declaration {
+					c.errs = append(c.errs, declarationError(pkg, field.Pos(), "CallbackOrders must be embedded directly; move it to the archetype declaration"))
+					continue
+				}
 				tag, _ := archetypeTag(st.Tag(i))
+				bad := len(tag.Flags) > 0
 				for key, raw := range tag.Items {
 					order, err := strconv.Atoi(raw)
-					if err != nil {
-						c.errs = append(c.errs, fmt.Errorf("%s.%s: invalid callback order %q", named.Obj().Name(), key, raw))
+					known := false
+					for name := range callbacks[c.mode] {
+						if callbackKey(name) == key {
+							known = true
+							break
+						}
+					}
+					if err != nil || !known {
+						bad = true
 						continue
 					}
 					c.result.CallbackOrders[key] = order
+				}
+				if bad {
+					c.errs = append(c.errs, declarationError(pkg, field.Pos(), "invalid callback order; use callbackName=integer for a callback in this mode"))
 				}
 				continue
 			}
@@ -292,11 +441,13 @@ func hasStorageTag(named *types.Named, seen map[*types.Named]bool) bool {
 	return false
 }
 
-func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.Var, rawTag, fieldPath string) {
+func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.Var, rawTag, path string) {
 	tag, ok := archetypeTag(rawTag)
 	if !ok {
 		return
 	}
+	pkg := c.packagesByTypes[owner.Obj().Pkg()]
+	fieldPath := declarationLocation(pkg, field.Pos()) + ": " + path
 	c.errs = append(c.errs, validateTag(fieldPath, tag,
 		[]string{"imported", "data", "memory", "shared", "exported"}, []string{"name", "default", "cap"})...)
 	storage := ""
@@ -312,6 +463,10 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		c.errs = append(c.errs, fmt.Errorf("%s: missing storage class", fieldPath))
 		return
 	}
+	if _, exists := tag.Items["name"]; exists && storage != "imported" && storage != "exported" {
+		c.errs = append(c.errs, declarationError(pkg, field.Pos(), "name is only valid for imported or exported fields; remove name from this tag"))
+		return
+	}
 	offsetStorage := storage
 	if storage == "imported" || storage == "data" {
 		offsetStorage = "data"
@@ -321,7 +476,7 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 		return
 	}
 	if containsScopeEntityView(field.Type()) {
-		c.errs = append(c.errs, fmt.Errorf("%s: %s", fieldPath, scopeEntityViewStorageError(fieldPath)))
+		c.errs = append(c.errs, fmt.Errorf("%s: %s", fieldPath, scopeEntityViewStorageError(path)))
 		return
 	}
 	size := 0
@@ -389,17 +544,11 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 			c.errs = append(c.errs, fmt.Errorf("%s: %w", fieldPath, err))
 			return
 		}
-		duplicate := false
 		for _, name := range externalNames {
 			if c.external[name] {
-				c.errs = append(c.errs, fmt.Errorf("%s: duplicate external field name %q", owner.Obj().Name(), name))
-				duplicate = true
+				c.errs = append(c.errs, declarationError(pkg, field.Pos(), "%s: duplicate external field name %q; rename the conflicting field", owner.Obj().Name(), name))
+				return
 			}
-		}
-		if duplicate {
-			return
-		}
-		for _, name := range externalNames {
 			c.external[name] = true
 		}
 	}
@@ -409,13 +558,13 @@ func (c *archetypeFieldCollector) collectField(owner *types.Named, field *types.
 			c.errs = append(c.errs, fmt.Errorf("%s: default is only valid for imported fields", fieldPath))
 		} else if size != 1 {
 			c.errs = append(c.errs, fmt.Errorf("%s: default is only valid for single-slot imported fields", fieldPath))
-		} else if value, err := strconv.ParseFloat(raw, 64); err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-			c.errs = append(c.errs, fmt.Errorf("%s: invalid default %q", fieldPath, raw))
+		} else if value, err := strconv.ParseFloat(raw, 64); err != nil || !validDefault(field.Type(), value) {
+			c.errs = append(c.errs, declarationError(pkg, field.Pos(), "invalid default %q for %s; use a finite value representable by the field type", raw, field.Type()))
 		} else {
 			def = value
 		}
 	}
-	declaration := &FieldDeclaration{GoName: field.Name(), SourcePath: fieldPath, ExternalName: externalName, ExternalNames: externalNames, Storage: storage, Offset: c.offsets[offsetStorage], Size: size, Default: def, Type: field.Type(), Object: field, ContainerKind: containerKind, Capacity: capacity, KeySize: keySize, ElementSize: elementSize, PersistentKind: persistentKind}
+	declaration := &FieldDeclaration{GoName: field.Name(), SourcePath: path, ExternalName: externalName, ExternalNames: externalNames, Storage: storage, Offset: c.offsets[offsetStorage], Size: size, Default: def, Type: field.Type(), Object: field, ContainerKind: containerKind, Capacity: capacity, KeySize: keySize, ElementSize: elementSize, PersistentKind: persistentKind}
 	c.result.Fields = append(c.result.Fields, declaration)
 	if storage == "imported" {
 		for index, name := range externalNames {
